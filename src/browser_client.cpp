@@ -5,6 +5,7 @@
 #include "platform_paths.h"
 #include "profile_config.h"
 #include "sixel_renderer.h"
+#include "zoom.h"
 #include "include/wrapper/cef_closure_task.h"
 #include <fstream>
 #include <iostream>
@@ -168,7 +169,7 @@ void BrowserClient::Resize(int width, int height, int cell_width, int cell_heigh
     }
     
     // Apply zoom
-    double cef_zoom = std::log2(zoom_level);
+    double cef_zoom = zoom::levelFor(zoom_level);
     browser_->GetHost()->SetZoomLevel(cef_zoom);
     if (input_handler_) {
       input_handler_->setZoomLevel(cef_zoom);
@@ -429,8 +430,7 @@ void BrowserClient::OnLoadEnd(CefRefPtr<CefBrowser> browser,
     // Apply zoom if needed
     if (zoom_level > 0.0 && behavior != "none") {
       // Convert from multiplier to CEF zoom level
-      // CEF uses log scale: level = log2(zoom_multiplier)
-      double cef_zoom = std::log2(zoom_level);
+      double cef_zoom = zoom::levelFor(zoom_level);
       browser_->GetHost()->SetZoomLevel(cef_zoom);
       // Update InputHandler's tracked zoom level
       if (input_handler_) {

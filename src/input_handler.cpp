@@ -4,6 +4,7 @@
 #include "platform_paths.h"
 #include "profile_config.h"
 #include "status_bar.h"
+#include "zoom.h"
 #include <cstring>
 #include <iostream>
 #include <unistd.h>
@@ -1363,10 +1364,7 @@ void InputHandler::readLoop() {
                 // Zoom in (+ requires Shift, = doesn't)
                 if (browser_) {
                   double step = ProfileConfig::getInstance().getZoomStep();
-                  current_zoom_level_ += step;
-                  if (current_zoom_level_ > 6.0) {
-                    current_zoom_level_ = 6.0;
-                  }
+                  current_zoom_level_ = zoom::stepped(current_zoom_level_, step);
                   browser_->GetHost()->SetZoomLevel(current_zoom_level_);
                   browser_->GetHost()->Invalidate(PET_VIEW);
                 }
@@ -1374,10 +1372,7 @@ void InputHandler::readLoop() {
                 // Zoom out
                 if (browser_) {
                   double step = ProfileConfig::getInstance().getZoomStep();
-                  current_zoom_level_ -= step;
-                  if (current_zoom_level_ < -6.0) {
-                    current_zoom_level_ = -6.0;
-                  }
+                  current_zoom_level_ = zoom::stepped(current_zoom_level_, -step);
                   browser_->GetHost()->SetZoomLevel(current_zoom_level_);
                   browser_->GetHost()->Invalidate(PET_VIEW);
                 }

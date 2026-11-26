@@ -2,6 +2,12 @@
 
 A full-featured web browser for the terminal using Chromium (CEF) with support for Sixel and Kitty graphics protocols.
 
+> **This copy (dima-m711/brow6el) is a fork of the macOS fork below**, used by the
+> [Herdr](https://herdr.dev) arc-tree sidebar to show web pages in terminals. Its
+> `feat/attach-serve` branch adds one browser process serving many terminals
+> (`--serve` / `--attach`) and fixes zoom factors. brow6el is MIT-licensed (see
+> [License](#license)); this fork keeps that licence and its upstream credits.
+
 > **ℹ️ This is a macOS fork — not an original project.**
 > brow6el was created by its upstream author at
 > [janantos/brow6el](https://codeberg.org/janantos/brow6el) on Codeberg.
