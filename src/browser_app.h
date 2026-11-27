@@ -56,6 +56,13 @@ public:
 #endif
   }
 
+  bool OnAlreadyRunningAppRelaunch(CefRefPtr<CefCommandLine>,
+                                   const CefString &) override {
+    // Attach clients use the authenticated socket; CEF's default relaunch opens
+    // a native Chrome window, which is never wanted in a terminal browser.
+    return true;
+  }
+
 private:
   IMPLEMENT_REFCOUNTING(BrowserApp);
 };

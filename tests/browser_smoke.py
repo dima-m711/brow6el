@@ -23,6 +23,8 @@ class Browser:
             if mode:
                 args.append(mode)
             os.execv(executable, [*args, url])
+        self.original_termios = termios.tcgetattr(self.fd)
+        self.final_termios = None
         self.output = bytearray()
         self.thread = threading.Thread(target=self._drain, daemon=True)
         self.thread.start()
@@ -35,6 +37,8 @@ class Browser:
                 if not data:
                     return
                 self.output.extend(data)
+                if len(self.output) > 2 * 1024 * 1024:
+                    del self.output[:-1024 * 1024]
             except OSError:
                 return
 
@@ -45,6 +49,7 @@ class Browser:
             if pid:
                 self.status = os.waitstatus_to_exitcode(status)
                 self.thread.join(2)
+                self.final_termios = termios.tcgetattr(self.fd)
                 os.close(self.fd)
                 return self.status
             time.sleep(0.05)

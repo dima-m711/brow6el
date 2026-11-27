@@ -42,6 +42,7 @@ void PageSession::tick() {
     input_ = std::make_unique<InputHandler>(browser,
         info_.width / info_.cell_width, info_.height / info_.cell_height,
         info_.cell_width, info_.cell_height, info_.width, info_.height, terminal_);
+    input_->setZoomLevel(browser->GetHost()->GetZoomLevel());
     input_->setBrowserClient(client_.get());
     client_->setInputHandler(input_.get());
     input_->setTiledRenderingEnabled(ProfileConfig::getInstance().isTiledRenderingEnabled());
@@ -74,6 +75,7 @@ void PageSession::resizeFromTerminal() {
   if (size.ws_ypixel > 0) info.cell_height = std::max(1, size.ws_ypixel / size.ws_row);
   info.width = size.ws_col * info.cell_width;
   info.height = (size.ws_row - 1) * info.cell_height;
+  if (info.width > 16384 || info.height > 16384) return;
   resize(info);
 }
 

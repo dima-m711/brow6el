@@ -92,6 +92,23 @@ void startServer(const std::string &directory) {
   while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {}
 }
 
+int connectOrStart(const std::string &directory) {
+  Descriptor startup(open((directory + "/startup.lock").c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0600));
+  if (startup.fd < 0) return -1;
+  fcntl(startup.fd, F_SETFD, FD_CLOEXEC);
+  if (flock(startup.fd, LOCK_EX) != 0) return -1;
+  const auto path = directory + "/attach.sock";
+  int fd = connectTo(path);
+  if (fd >= 0) return fd;
+  startServer(directory);
+  const auto deadline = Clock::now() + std::chrono::seconds(25);
+  while (!interrupted && fd < 0 && Clock::now() < deadline) {
+    usleep(100000);
+    fd = connectTo(path);
+  }
+  return fd;
+}
+
 bool writeStatus(int socket, int status) {
   return send(socket, &status, sizeof(status), 0) == sizeof(status);
 }
@@ -120,7 +137,6 @@ int attachClient(const std::string &profile, const std::string &url, bool forceK
   signal(SIGWINCH, resizedHandler);
   for (int sig : {SIGTERM, SIGINT, SIGHUP}) signal(sig, interruptedHandler);
   const std::string directory = attach::runtimeDirectory(profile);
-  const auto path = directory + "/attach.sock";
   TerminalIO terminal;
   auto info = TerminalDetector::detect(terminal);
   if (forceKitty) info.supports_kitty = true;
@@ -138,15 +154,7 @@ int attachClient(const std::string &profile, const std::string &url, bool forceK
   if (!partial || strcmp(partial, "0") != 0) request.flags |= attach::kPartial;
   termios original{};
   if (tcgetattr(terminal.input(), &original) != 0) return 1;
-  int fd = connectTo(path);
-  if (fd < 0) {
-    startServer(directory);
-    const auto deadline = Clock::now() + std::chrono::seconds(25);
-    while (!interrupted && fd < 0 && Clock::now() < deadline) {
-      usleep(100000);
-      fd = connectTo(path);
-    }
-  }
+  int fd = connectOrStart(directory);
   Descriptor socket(fd);
   if (fd < 0) {
     std::cerr << "Could not connect to the browser server. See " << directory << "/server.log\n";
