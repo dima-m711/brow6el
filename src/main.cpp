@@ -1,3 +1,4 @@
+#include "attach.h"
 #include "browser_app.h"
 #include "browser_client.h"
 #include "include/cef_app.h"
@@ -99,6 +100,7 @@ void continueHandler(int signum) {
 void requestShutdown() { g_running = false; }
 
 int main(int argc, char *argv[]) {
+  if (auto status = runAttachCommand(argc, argv)) return *status;
 #ifdef __APPLE__
   // On macOS the CEF framework is loaded dynamically at runtime (it is not
   // linked against the executable). This must happen before any other CEF API
@@ -120,6 +122,7 @@ int main(int argc, char *argv[]) {
   std::string profile_mode_override;
   std::string graphics_protocol_override;
   bool force_graphics = false;
+  bool serve = false;
 
   for (int i = 1; i < argc; i++) {
     std::string arg = argv[i];
@@ -128,6 +131,8 @@ int main(int argc, char *argv[]) {
                 << " - Terminal Web Browser\n\n";
       std::cout << "Usage: brow6el [OPTIONS] [URL]\n\n";
       std::cout << "Options:\n";
+      std::cout << "  --attach            Open a page in this terminal on the shared server\n";
+      std::cout << "  --serve             Run the shared profile server (no terminal needed)\n";
       std::cout << "  --persistent        Use persistent profile mode\n";
       std::cout << "  --temporary         Use temporary profile mode\n";
       std::cout << "  --custom            Use custom profile mode\n";
@@ -183,6 +188,10 @@ int main(int argc, char *argv[]) {
       std::cout << "Brow6el " << BROW6EL_VERSION << "\n";
       std::cout << "User-Agent: " << BROW6EL_USER_AGENT << "\n";
       return 0;
+    } else if (arg == "--serve") {
+      serve = true;
+      profile_mode_override = "persistent";
+      graphics_protocol_override = "kitty";
     } else if (arg == "--persistent") {
       profile_mode_override = "persistent";
     } else if (arg == "--temporary") {
@@ -270,6 +279,7 @@ int main(int argc, char *argv[]) {
 
   // Set profile paths for CEF
   std::string cache_path = profile_path + "/cache";
+  fs::create_directories(cache_path);
   CefString(&settings.cache_path).FromASCII(cache_path.c_str());
   CefString(&settings.root_cache_path).FromASCII(profile_path.c_str());
 
@@ -296,8 +306,11 @@ int main(int argc, char *argv[]) {
   std::cout << "Brow6el - Terminal Web Browser with Sixel Support" << std::endl;
 
   // Detect graphics support BEFORE redirecting stderr
-  auto terminal = std::make_shared<TerminalIO>();
-  TerminalInfo termInfo = TerminalDetector::detect(*terminal);
+  std::shared_ptr<TerminalIO> terminal;
+  TerminalInfo termInfo{};
+  if (!serve) {
+  terminal = std::make_shared<TerminalIO>();
+  termInfo = TerminalDetector::detect(*terminal);
 
   // Debug: log detection results
   std::cout << "Graphics detection: Sixel=" << (termInfo.supports_sixel ? "YES" : "NO") 
@@ -358,6 +371,8 @@ int main(int argc, char *argv[]) {
     terminal->kittyPartial = partial;
     std::cout << "Kitty updates: " << (partial ? "partial (dirty regions)" : "full frames")
               << std::endl;
+  }
+
   }
 
   // Redirect stderr to suppress GL errors and other noise from Chromium
@@ -472,7 +487,13 @@ int main(int argc, char *argv[]) {
       CefRequestContext::CreateContext(context_settings, nullptr);
 
   int status = 0;
-  {
+  if (serve) {
+    try { status = runBrowserServer(profile_path, request_context); }
+    catch (const std::exception &error) {
+      std::cerr << "brow6el server: " << error.what() << '\n';
+      status = 1;
+    }
+  } else {
     PageSession page(terminal, termInfo, url, request_context);
     auto last_flush = std::chrono::steady_clock::now();
     while (!page.closed()) {

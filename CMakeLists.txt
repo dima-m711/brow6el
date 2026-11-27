@@ -97,6 +97,8 @@ include_directories(
 set(SOURCES
     src/main.cpp
     src/page_session.cpp
+    src/attach.cpp
+    src/attach_protocol.cpp
     src/browser_client.cpp
     src/image_renderer.cpp
     src/sixel_renderer.cpp

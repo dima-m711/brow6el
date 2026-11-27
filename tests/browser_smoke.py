@@ -76,6 +76,10 @@ def main():
             self.send_header('Content-Type', 'text/html')
             self.end_headers()
             self.wfile.write(b'<title>Browser smoke</title><h1>Browser smoke</h1>')
+            if self.path == '/set':
+                self.wfile.write(b'<script>localStorage.setItem("login", "shared-storage")</script>')
+            if self.path == '/live':
+                self.wfile.write(b'<script>fetch("/state?login=" + localStorage.getItem("login"))</script>')
 
         def log_message(self, *args):
             pass
@@ -105,8 +109,29 @@ def main():
         first, cookie = visit('/set')
         assert cookie is None, cookie
         time.sleep(1)
-        os.write(first.fd, b'x')
-        assert first.wait() == 0
+        if args.attach:
+            live, cookie = visit('/live')
+            assert cookie == 'login=test-session', cookie
+            while True:
+                event = events.get(timeout=10)
+                if event[0].startswith('/state?'):
+                    assert event == ('/state?login=shared-storage', 'login=test-session'), event
+                    break
+            os.write(first.fd, b'x')
+            assert first.wait() == 0
+            os.write(live.fd, b'u' + (url + '/after-first-closes').encode() + b'\r')
+            while True:
+                event = events.get(timeout=10)
+                if event[0] == '/after-first-closes':
+                    assert event[1] == 'login=test-session', event
+                    break
+            live.stop()
+            assert live.status == 0
+            print('PASS: simultaneous pages share cookies AND localStorage; closing A leaves B usable')
+        else:
+            os.write(first.fd, b'x')
+        if first.status is None:
+            assert first.wait() == 0
         second, cookie = visit('/check')
         assert cookie == 'login=test-session', cookie
         second.stop()

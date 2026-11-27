@@ -62,7 +62,7 @@ InputHandler::~InputHandler() { stop(); }
 
 const char *InputHandler::getModeName() const {
   // Create static buffer for mode string with rendering indicator
-  static char mode_buffer[16];
+  auto &mode_buffer = mode_buffer_;
 
   const char *mode_letter;
   switch (current_mode_) {
@@ -148,7 +148,6 @@ void InputHandler::stop() {
     reader_thread_.join();
   }
   disableMouseTracking();
-  browser_ = nullptr;
 }
 
 void InputHandler::enableMouseTracking() {

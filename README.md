@@ -644,6 +644,38 @@ The browser continuously renders at 30 FPS, with synchronized input handling for
 * Debian, in Vejeta's unofficial repository (includes brow6el and latest libcef releases) : https://debian.vejeta.com
 
 
+## Shared browser process (this fork)
+
+Run `brow6el --attach <url>` in each terminal. Each terminal gets its own page;
+all pages use the same live RequestContext, sharing cookies, localStorage and
+IndexedDB. The first client starts `brow6el --serve --persistent` in the
+background; the server exits 30 seconds after the last page closes.
+`BROW6EL_IDLE_SECONDS` overrides that delay (1–3600 seconds).
+
+The client passes its terminal descriptors over a Unix socket. The socket is
+inside a mode-0700 directory, named from the canonical profile path and UID;
+both sides verify the peer's UID with OS credentials. Only terminals owned by
+the same user may attach. No TCP debugging port is enabled. Closing a terminal,
+pressing `x`, or interrupting its client closes only that page. `SIGTERM` on the
+server closes every page. Clients restore their terminal settings if the server
+crashes. Diagnostic logs are in `/tmp/brow6el-<uid>-<profile-hash>/server.log`.
+
+Zoom factors use Chromium's exponential base of 1.2: `zoom_level=2.0` now means
+200%, and `+`/`-` change it by the configured factor step.
+
+Standalone `brow6el <url>` remains available, but cannot run concurrently with a
+server holding the same profile. Use `--attach` for every page on a shared profile.
+
+Build with `./download_cef.sh && ./build.sh`. Tests:
+
+```sh
+c++ -std=c++17 tests/terminal_io_test.cpp -o /tmp/terminal_io_test && /tmp/terminal_io_test
+c++ -std=c++17 tests/zoom_test.cpp -o /tmp/zoom_test && /tmp/zoom_test
+c++ -std=c++17 tests/attach_protocol_test.cpp src/attach_protocol.cpp -o /tmp/attach_test && /tmp/attach_test
+python3 tests/browser_smoke.py build/brow6el.app/Contents/MacOS/brow6el
+BROW6EL_IDLE_SECONDS=3 python3 tests/browser_smoke.py build/brow6el.app/Contents/MacOS/brow6el --attach
+```
+
 ## License
 MIT
 

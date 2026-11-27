@@ -42,6 +42,7 @@ public:
 private:
   std::shared_ptr<TerminalIO> terminal_;
   std::atomic<bool> close_requested_{false};
+  mutable char mode_buffer_[16]{};
   void enableMouseTracking();
   void disableMouseTracking();
   void readLoop();

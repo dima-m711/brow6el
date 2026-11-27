@@ -2,6 +2,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <ostream>
@@ -39,6 +40,8 @@ public:
       if (file_) std::fclose(file_);
       throw std::runtime_error("Could not duplicate terminal descriptors");
     }
+    fcntl(input_, F_SETFD, FD_CLOEXEC);
+    fcntl(this->output(), F_SETFD, FD_CLOEXEC);
   }
   ~TerminalIO() {
     out.flush();
