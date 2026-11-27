@@ -55,11 +55,11 @@ public:
   // Enable transmission through POSIX shared memory (t=s). Set once at startup
   // after TerminalDetector::checkKittyShmSupport() confirms the terminal can
   // read it; otherwise frames are sent inline as base64.
-  static void setSharedMemoryEnabled(bool enabled);
+
 
   // Send only the regions CEF reports as dirty, as small patches stacked on
   // the last full frame. On by default; BROW6EL_KITTY_PARTIAL=0 disables it.
-  static void setPartialUpdatesEnabled(bool enabled);
+
 
 private:
   std::shared_ptr<TerminalIO> terminal_;

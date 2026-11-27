@@ -11,17 +11,17 @@
 #include <termios.h>
 #include <unistd.h>
 
-TerminalInfo TerminalDetector::detect() {
+TerminalInfo TerminalDetector::detect(TerminalIO &terminal) {
   TerminalInfo info = {0};
 
-  info.supports_sixel = checkSixelSupport();
-  info.supports_kitty = checkKittySupport();
+  info.supports_sixel = checkSixelSupport(terminal);
+  info.supports_kitty = checkKittySupport(terminal);
 
   int cols, rows;
-  getTerminalSize(cols, rows);
+  getTerminalSize(cols, rows, terminal);
 
   if (info.supports_sixel || info.supports_kitty) {
-    querySixelGeometry(info.width, info.height);
+    querySixelGeometry(info.width, info.height, terminal);
 
     if (cols > 0 && rows > 0 && info.width > 0 && info.height > 0) {
       info.cell_width = info.width / cols;
@@ -43,9 +43,9 @@ TerminalInfo TerminalDetector::detect() {
   return info;
 }
 
-bool TerminalDetector::checkSixelSupport() {
+bool TerminalDetector::checkSixelSupport(TerminalIO &terminal) {
   // Check if stdin is actually a terminal
-  if (!isatty(STDIN_FILENO)) {
+  if (!isatty(terminal.input())) {
     return false;
   }
 
@@ -61,30 +61,30 @@ bool TerminalDetector::checkSixelSupport() {
 
   // Try to query Sixel support via device attributes
   struct termios old_tio, new_tio;
-  if (tcgetattr(STDIN_FILENO, &old_tio) != 0) {
+  if (tcgetattr(terminal.input(), &old_tio) != 0) {
     return false;
   }
 
   new_tio = old_tio;
   new_tio.c_lflag &= ~(ICANON | ECHO);
-  tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+  tcsetattr(terminal.input(), TCSANOW, &new_tio);
 
   // Query device attributes (DA1)
-  printf("\033[c");
-  fflush(stdout);
+  std::fprintf(terminal.file(), "\033[c");
+  std::fflush(terminal.file());
 
   char response[128] = {0};
   fd_set fds;
   struct timeval tv;
   FD_ZERO(&fds);
-  FD_SET(STDIN_FILENO, &fds);
+  FD_SET(terminal.input(), &fds);
   tv.tv_sec = 0;
   tv.tv_usec = 200000; // 200ms timeout
 
   bool supported = false;
   ssize_t got = 0;
-  while (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0) {
-    ssize_t n = read(STDIN_FILENO, &response[got], sizeof(response) - got - 1);
+  while (select(terminal.input() + 1, &fds, NULL, NULL, &tv) > 0) {
+    ssize_t n = read(terminal.input(), &response[got], sizeof(response) - got - 1);
     if (n < 0) { break; }
     got += n;
     if (got > 0) {
@@ -95,17 +95,17 @@ bool TerminalDetector::checkSixelSupport() {
     }
   }
 
-  tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
+  tcsetattr(terminal.input(), TCSANOW, &old_tio);
 
   // Clear any remaining input
-  tcflush(STDIN_FILENO, TCIFLUSH);
+  tcflush(terminal.input(), TCIFLUSH);
 
   return supported;
 }
 
-bool TerminalDetector::checkKittySupport() {
+bool TerminalDetector::checkKittySupport(TerminalIO &terminal) {
   // Check if stdin is actually a terminal
-  if (!isatty(STDIN_FILENO)) {
+  if (!isatty(terminal.input())) {
     return false;
   }
 
@@ -132,23 +132,23 @@ bool TerminalDetector::checkKittySupport() {
 
   // Try to query kitty graphics protocol support
   struct termios old_tio, new_tio;
-  if (tcgetattr(STDIN_FILENO, &old_tio) != 0) {
+  if (tcgetattr(terminal.input(), &old_tio) != 0) {
     return false;
   }
 
   new_tio = old_tio;
   new_tio.c_lflag &= ~(ICANON | ECHO);
-  tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+  tcsetattr(terminal.input(), TCSANOW, &new_tio);
 
   // Send a query action with a small 1x1 image to test support
-  printf("\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\");
-  fflush(stdout);
+  std::fprintf(terminal.file(), "\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\033\\");
+  std::fflush(terminal.file());
 
   char response[512] = {0};
   fd_set fds;
   struct timeval tv;
   FD_ZERO(&fds);
-  FD_SET(STDIN_FILENO, &fds);
+  FD_SET(terminal.input(), &fds);
   tv.tv_sec = 0;
   tv.tv_usec = 300000; // 300ms timeout
 
@@ -157,8 +157,8 @@ bool TerminalDetector::checkKittySupport() {
 
   // Read response with multiple attempts
   for (int attempt = 0; attempt < 3 && !has_graphics_response; attempt++) {
-    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0) {
-      ssize_t n = read(STDIN_FILENO, response + got, sizeof(response) - got - 1);
+    if (select(terminal.input() + 1, &fds, NULL, NULL, &tv) > 0) {
+      ssize_t n = read(terminal.input(), response + got, sizeof(response) - got - 1);
       if (n > 0) {
         got += n;
         // Check for kitty graphics protocol response (OK or error)
@@ -170,19 +170,19 @@ bool TerminalDetector::checkKittySupport() {
     }
     // Reset for next read
     FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
+    FD_SET(terminal.input(), &fds);
     tv.tv_sec = 0;
     tv.tv_usec = 100000;
   }
 
-  tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
-  tcflush(STDIN_FILENO, TCIFLUSH);
+  tcsetattr(terminal.input(), TCSANOW, &old_tio);
+  tcflush(terminal.input(), TCIFLUSH);
 
   return has_graphics_response;
 }
 
-bool TerminalDetector::checkKittyShmSupport() {
-  if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
+bool TerminalDetector::checkKittyShmSupport(TerminalIO &terminal) {
+  if (!isatty(terminal.input()) || !isatty(terminal.output())) {
     return false;
   }
 
@@ -232,17 +232,17 @@ bool TerminalDetector::checkKittyShmSupport() {
   }
 
   struct termios old_tio, new_tio;
-  if (tcgetattr(STDIN_FILENO, &old_tio) != 0) {
+  if (tcgetattr(terminal.input(), &old_tio) != 0) {
     shm_unlink(name);
     return false;
   }
   new_tio = old_tio;
   new_tio.c_lflag &= ~(ICANON | ECHO);
-  tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+  tcsetattr(terminal.input(), TCSANOW, &new_tio);
 
   // a=q: load and validate without storing; the terminal replies OK or error
-  printf("\033_Gi=32,s=1,v=1,a=q,t=s,f=24,S=3;%s\033\\", encoded.c_str());
-  fflush(stdout);
+  std::fprintf(terminal.file(), "\033_Gi=32,s=1,v=1,a=q,t=s,f=24,S=3;%s\033\\", encoded.c_str());
+  std::fflush(terminal.file());
 
   char response[512] = {0};
   ssize_t got = 0;
@@ -251,14 +251,14 @@ bool TerminalDetector::checkKittyShmSupport() {
   for (int attempt = 0; attempt < 3 && !answered; attempt++) {
     fd_set fds;
     FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
+    FD_SET(terminal.input(), &fds);
     struct timeval tv;
     tv.tv_sec = 0;
     tv.tv_usec = attempt == 0 ? 300000 : 100000;
-    if (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) <= 0) {
+    if (select(terminal.input() + 1, &fds, NULL, NULL, &tv) <= 0) {
       continue;
     }
-    ssize_t n = read(STDIN_FILENO, response + got, sizeof(response) - got - 1);
+    ssize_t n = read(terminal.input(), response + got, sizeof(response) - got - 1);
     if (n <= 0) {
       continue;
     }
@@ -270,8 +270,8 @@ bool TerminalDetector::checkKittyShmSupport() {
     }
   }
 
-  tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
-  tcflush(STDIN_FILENO, TCIFLUSH);
+  tcsetattr(terminal.input(), TCSANOW, &old_tio);
+  tcflush(terminal.input(), TCIFLUSH);
 
   // The terminal is supposed to unlink after reading; make sure it's gone
   shm_unlink(name);
@@ -279,29 +279,29 @@ bool TerminalDetector::checkKittyShmSupport() {
   return supported;
 }
 
-void TerminalDetector::querySixelGeometry(int &width, int &height) {
+void TerminalDetector::querySixelGeometry(int &width, int &height, TerminalIO &terminal) {
   struct termios old_tio, new_tio;
-  tcgetattr(STDIN_FILENO, &old_tio);
+  tcgetattr(terminal.input(), &old_tio);
   new_tio = old_tio;
   new_tio.c_lflag &= ~(ICANON | ECHO);
-  tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+  tcsetattr(terminal.input(), TCSANOW, &new_tio);
 
   // Method 1: Try Sixel geometry query (works on mlterm, xterm)
-  printf("\033[?2;1;0S");
-  fflush(stdout);
+  std::fprintf(terminal.file(), "\033[?2;1;0S");
+  std::fflush(terminal.file());
 
   char response[128] = {0};
   fd_set fds;
   struct timeval tv;
   FD_ZERO(&fds);
-  FD_SET(STDIN_FILENO, &fds);
+  FD_SET(terminal.input(), &fds);
   tv.tv_sec = 0;
   tv.tv_usec = 100000;
 
   bool got_response = false;
   ssize_t got = 0;
-  while (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0) {
-    ssize_t n = read(STDIN_FILENO, &response[got], sizeof(response) - got - 1);
+  while (select(terminal.input() + 1, &fds, NULL, NULL, &tv) > 0) {
+    ssize_t n = read(terminal.input(), &response[got], sizeof(response) - got - 1);
     if (n < 0) { break; }
     got += n;
     if (got > 0 && sscanf(response, "\033[?2;0;%d;%dS", &width, &height) == 2) {
@@ -314,20 +314,20 @@ void TerminalDetector::querySixelGeometry(int &width, int &height) {
   // Method 2: Try XTerm window size query (works on Windows Terminal, many
   // others)
   if (!got_response) {
-    tcflush(STDIN_FILENO, TCIFLUSH);
+    tcflush(terminal.input(), TCIFLUSH);
     memset(response, 0, sizeof(response));
 
-    printf("\033[14t");
-    fflush(stdout);
+    std::fprintf(terminal.file(), "\033[14t");
+    std::fflush(terminal.file());
 
     FD_ZERO(&fds);
-    FD_SET(STDIN_FILENO, &fds);
+    FD_SET(terminal.input(), &fds);
     tv.tv_sec = 0;
     tv.tv_usec = 100000;
 
     ssize_t got = 0;
-    while (select(STDIN_FILENO + 1, &fds, NULL, NULL, &tv) > 0) {
-      ssize_t n = read(STDIN_FILENO, &response[got], sizeof(response) - got - 1);
+    while (select(terminal.input() + 1, &fds, NULL, NULL, &tv) > 0) {
+      ssize_t n = read(terminal.input(), &response[got], sizeof(response) - got - 1);
       if (n < 0) { break; }
       got += n;
       if (got > 0) {
@@ -346,7 +346,7 @@ void TerminalDetector::querySixelGeometry(int &width, int &height) {
   // Method 3: Try ioctl pixel dimensions (if available)
   if (!got_response) {
     struct winsize w;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
+    if (ioctl(terminal.output(), TIOCGWINSZ, &w) == 0) {
       if (w.ws_xpixel > 0 && w.ws_ypixel > 0) {
         width = w.ws_xpixel;
         height = w.ws_ypixel;
@@ -355,22 +355,22 @@ void TerminalDetector::querySixelGeometry(int &width, int &height) {
     }
   }
 
-  tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
-  tcflush(STDIN_FILENO, TCIFLUSH);
+  tcsetattr(terminal.input(), TCSANOW, &old_tio);
+  tcflush(terminal.input(), TCIFLUSH);
 
   // Fallback: Use better defaults for modern terminals
   if (!got_response || width <= 0 || height <= 0) {
     int cols, rows;
-    getTerminalSize(cols, rows);
+    getTerminalSize(cols, rows, terminal);
     // Modern terminals typically use 10x20 pixel cells (not 8x16)
     width = cols * 10;
     height = rows * 20;
   }
 }
 
-void TerminalDetector::getTerminalSize(int &cols, int &rows) {
+void TerminalDetector::getTerminalSize(int &cols, int &rows, TerminalIO &terminal) {
   struct winsize w;
-  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0) {
+  if (ioctl(terminal.output(), TIOCGWINSZ, &w) == 0) {
     cols = w.ws_col;
     rows = w.ws_row;
   } else {

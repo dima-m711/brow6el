@@ -56,6 +56,8 @@ public:
     ::ioctl(output(), TIOCGWINSZ, &result);
     return result;
   }
+  bool kittyShm = false;
+  bool kittyPartial = true;
   std::mutex mutex;
 
 private:

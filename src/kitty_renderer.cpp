@@ -15,19 +15,6 @@
 extern std::mutex g_terminal_mutex;
 
 
-// Whether the terminal accepted a shared-memory probe at startup
-static bool g_kitty_shm_enabled = false;
-
-void KittyRenderer::setSharedMemoryEnabled(bool enabled) {
-  g_kitty_shm_enabled = enabled;
-}
-
-static bool g_kitty_partial_enabled = true;
-
-void KittyRenderer::setPartialUpdatesEnabled(bool enabled) {
-  g_kitty_partial_enabled = enabled;
-}
-
 // Base frames sit below the patches; both stay below text (z < 0) and above
 // cell backgrounds (z > -1073741824)
 static const int kBaseZ = -1000;
@@ -261,7 +248,7 @@ bool KittyRenderer::renderPartial(const unsigned char *buffer, int width,
                                   int height,
                                   const std::vector<CefRect> &dirtyRects) {
   // Patches need an up-to-date, full-height base frame underneath
-  if (!g_kitty_partial_enabled || dirtyRects.empty() || main_image_id_ == 0 ||
+  if (!terminal_->kittyPartial || dirtyRects.empty() || main_image_id_ == 0 ||
       force_clear_on_next_render_ || height != last_rendered_height_ ||
       cell_width_ <= 0 || cell_height_ <= 0) {
     return false;
@@ -337,7 +324,7 @@ void KittyRenderer::transmitImage(const unsigned char *buffer, int stride,
   int cols = (width + cell_width_ - 1) / cell_width_;
   int rows = (height + cell_height_ - 1) / cell_height_;
 
-  if (g_kitty_shm_enabled &&
+  if (terminal_->kittyShm &&
       transmitImageShm(buffer, stride, x, y, width, height, cols, rows,
                        image_id, z_index)) {
     return;

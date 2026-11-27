@@ -300,7 +300,8 @@ int main(int argc, char *argv[]) {
   std::cout << "Brow6el - Terminal Web Browser with Sixel Support" << std::endl;
 
   // Detect graphics support BEFORE redirecting stderr
-  TerminalInfo termInfo = TerminalDetector::detect();
+  auto terminal = std::make_shared<TerminalIO>();
+  TerminalInfo termInfo = TerminalDetector::detect(*terminal);
 
   // Debug: log detection results
   std::cout << "Graphics detection: Sixel=" << (termInfo.supports_sixel ? "YES" : "NO") 
@@ -350,15 +351,15 @@ int main(int argc, char *argv[]) {
   // Prefer shared-memory transmission for Kitty: the terminal reads pixels
   // straight from memory instead of parsing megabytes of base64 per frame
   if (config.getGraphicsProtocol() == "kitty") {
-    bool shm = TerminalDetector::checkKittyShmSupport();
-    KittyRenderer::setSharedMemoryEnabled(shm);
+    bool shm = TerminalDetector::checkKittyShmSupport(*terminal);
+    terminal->kittyShm = shm;
     std::cout << "Kitty transmission: "
               << (shm ? "shared memory" : "direct (base64)") << std::endl;
 
     // Escape hatch: BROW6EL_KITTY_PARTIAL=0 always sends full frames
     const char *partial_env = getenv("BROW6EL_KITTY_PARTIAL");
     bool partial = !(partial_env && strcmp(partial_env, "0") == 0);
-    KittyRenderer::setPartialUpdatesEnabled(partial);
+    terminal->kittyPartial = partial;
     std::cout << "Kitty updates: " << (partial ? "partial (dirty regions)" : "full frames")
               << std::endl;
   }
@@ -476,7 +477,6 @@ int main(int argc, char *argv[]) {
                         ? profile_config.getCellHeight()
                         : termInfo.cell_height;
 
-  auto terminal = std::make_shared<TerminalIO>();
   CefRefPtr<BrowserClient> client(new BrowserClient(
       termInfo.width, termInfo.height, cell_width, cell_height,
       termInfo.supports_sixel, termInfo.supports_kitty, terminal));
@@ -544,7 +544,7 @@ int main(int argc, char *argv[]) {
       g_needs_resize = false;
 
       // Re-detect terminal size
-      TerminalInfo newInfo = TerminalDetector::detect();
+      TerminalInfo newInfo = TerminalDetector::detect(*terminal);
 
       if ((newInfo.supports_sixel || newInfo.supports_kitty) && newInfo.width > 0 && newInfo.height > 0) {
         // Update browser client dimensions (will recalculate auto zoom if enabled)
