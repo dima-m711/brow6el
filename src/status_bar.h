@@ -1,11 +1,15 @@
 #pragma once
 
+#include "terminal_io.h"
 #include <string>
 #include <vector>
 
+class KittyRenderer;
+
 class StatusBar {
 public:
-  StatusBar();
+  explicit StatusBar(std::shared_ptr<TerminalIO> terminal = std::make_shared<TerminalIO>());
+  void setRenderer(KittyRenderer *renderer) { renderer_ = renderer; }
   ~StatusBar();
 
   void showComboboxOptions(const std::vector<std::string> &options,
@@ -42,6 +46,10 @@ public:
   void ClearRedrawRequest() { redraw_requested_ = false; }
 
 private:
+  std::shared_ptr<TerminalIO> terminal_;
+  KittyRenderer *renderer_ = nullptr;
+  void prepareDialogArea(int rows);
+  void prepareDialogArea();
   void saveCursorPosition();
   void restoreCursorPosition();
   void clearStatusArea();

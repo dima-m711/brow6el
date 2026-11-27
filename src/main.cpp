@@ -476,9 +476,10 @@ int main(int argc, char *argv[]) {
                         ? profile_config.getCellHeight()
                         : termInfo.cell_height;
 
+  auto terminal = std::make_shared<TerminalIO>();
   CefRefPtr<BrowserClient> client(new BrowserClient(
       termInfo.width, termInfo.height, cell_width, cell_height,
-      termInfo.supports_sixel, termInfo.supports_kitty));
+      termInfo.supports_sixel, termInfo.supports_kitty, terminal));
 
   // Configure tiled rendering from config
   client->SetTiledRenderingEnabled(profile_config.isTiledRenderingEnabled());
@@ -517,7 +518,7 @@ int main(int argc, char *argv[]) {
   InputHandler input_handler(
       client->GetBrowser(), termInfo.width / termInfo.cell_width,
       termInfo.height / termInfo.cell_height, termInfo.cell_width,
-      termInfo.cell_height, termInfo.width, termInfo.height);
+      termInfo.cell_height, termInfo.width, termInfo.height, terminal);
   input_handler.setBrowserClient(client.get()); // Link for select navigation
   client->setInputHandler(&input_handler);
   input_handler.setTiledRenderingEnabled(
@@ -537,7 +538,7 @@ int main(int argc, char *argv[]) {
   auto last_cookie_flush = std::chrono::steady_clock::now();
   const int COOKIE_FLUSH_INTERVAL_SECONDS = 30;
 
-  while (g_running && !client->IsClosing()) {
+  while (g_running && !client->IsClosing() && !input_handler.wantsClose()) {
     // Handle terminal resize
     if (g_needs_resize) {
       g_needs_resize = false;

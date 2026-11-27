@@ -11,18 +11,18 @@ extern std::mutex g_terminal_mutex;
 
 // C-style callback for sixel output
 static int sixel_write_callback(char *data, int size, void *priv) {
-  return fwrite(data, 1, size, stdout);
+  return fwrite(data, 1, size, static_cast<FILE *>(priv));
 }
 
 SixelRenderer::SixelRenderer(int width, int height, int cell_width,
-                             int cell_height)
-    : width_(width), height_(height), cell_width_(cell_width),
+                             int cell_height, std::shared_ptr<TerminalIO> terminal)
+    : terminal_(std::move(terminal)), width_(width), height_(height), cell_width_(cell_width),
       cell_height_(cell_height), output_(nullptr), dither_(nullptr),
       tiled_rendering_enabled_(false), force_full_render_(false) {
 
   SIXELSTATUS status;
 
-  status = sixel_output_new(&output_, sixel_write_callback, nullptr, nullptr);
+  status = sixel_output_new(&output_, sixel_write_callback, terminal_->file(), nullptr);
 
   if (SIXEL_FAILED(status)) {
     std::cerr << "Failed to create sixel output: " << status << std::endl;
@@ -79,7 +79,7 @@ void SixelRenderer::render(const void *buffer, int width, int height,
     return;
   }
 
-  std::lock_guard<std::mutex> lock(g_terminal_mutex);
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   const unsigned char *src_buffer = static_cast<const unsigned char *>(buffer);
 
@@ -163,21 +163,21 @@ void SixelRenderer::render(const void *buffer, int width, int height,
   memcpy(prev_buffer_.data(), src_buffer, width * height * 4);
 
   // Reposition cursor to top-left
-  printf("\033[H");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[H");
+  std::fflush(terminal_->file());
 }
 
 void SixelRenderer::clear() {
-  std::lock_guard<std::mutex> lock(g_terminal_mutex);
-  printf("\033[2J\033[H");
-  fflush(stdout);
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
+  std::fprintf(terminal_->file(), "\033[2J\033[H");
+  std::fflush(terminal_->file());
 }
 
 void SixelRenderer::renderMonolithic(const unsigned char *buffer, int width,
                                      int height) {
   // Move cursor to top-left
-  printf("\033[1;1H");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[1;1H");
+  std::fflush(terminal_->file());
 
   // Create a copy of the buffer
   size_t buffer_size = width * height * 4;
@@ -211,8 +211,8 @@ void SixelRenderer::renderMonolithic(const unsigned char *buffer, int width,
   delete[] safe_buffer;
 
   // Reposition cursor to top-left
-  printf("\033[H");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[H");
+  std::fflush(terminal_->file());
 }
 
 bool SixelRenderer::isTileDirty(const unsigned char *current_buffer,
@@ -251,8 +251,8 @@ void SixelRenderer::renderTile(const unsigned char *buffer, int buffer_width,
   int term_row = 1 + (aligned_tile_y / cell_height_);
   int term_col = 1 + (aligned_tile_x / cell_width_);
 
-  printf("\033[%d;%dH", term_row, term_col);
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[%d;%dH", term_row, term_col);
+  std::fflush(terminal_->file());
 
   // Extract tile data from buffer - use ALIGNED position so data matches cursor
   // position
@@ -298,5 +298,5 @@ void SixelRenderer::renderTile(const unsigned char *buffer, int buffer_width,
   sixel_dither_unref(tile_dither);
   delete[] tile_buffer;
 
-  fflush(stdout);
+  std::fflush(terminal_->file());
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "include/cef_browser.h"
+#include "terminal_io.h"
 #include <atomic>
 #include <termios.h>
 #include <thread>
@@ -18,9 +19,11 @@ public:
 
   InputHandler(CefRefPtr<CefBrowser> browser, int term_width, int term_height,
                int cell_width, int cell_height, int pixel_width,
-               int pixel_height);
+               int pixel_height,
+               std::shared_ptr<TerminalIO> terminal = std::make_shared<TerminalIO>());
   ~InputHandler();
 
+  bool wantsClose() const { return close_requested_; }
   void start();
   void stop();
   void setBrowserClient(BrowserClient *client) { browser_client_ = client; }
@@ -37,6 +40,8 @@ public:
                         int pixel_h);
 
 private:
+  std::shared_ptr<TerminalIO> terminal_;
+  std::atomic<bool> close_requested_{false};
   void enableMouseTracking();
   void disableMouseTracking();
   void readLoop();

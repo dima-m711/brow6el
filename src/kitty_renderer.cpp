@@ -14,8 +14,6 @@
 // Global terminal mutex (shared with sixel)
 extern std::mutex g_terminal_mutex;
 
-// Global instance for dialog cropping
-static KittyRenderer* g_kitty_renderer_instance = nullptr;
 
 // Whether the terminal accepted a shared-memory probe at startup
 static bool g_kitty_shm_enabled = false;
@@ -35,14 +33,6 @@ void KittyRenderer::setPartialUpdatesEnabled(bool enabled) {
 static const int kBaseZ = -1000;
 // Past this many patches, the next update is a full frame that drops them all
 static const size_t kMaxPatches = 64;
-
-void KittyRenderer::setGlobalInstance(KittyRenderer* instance) {
-  g_kitty_renderer_instance = instance;
-}
-
-KittyRenderer* KittyRenderer::getGlobalInstance() {
-  return g_kitty_renderer_instance;
-}
 
 static std::string base64_encode(const unsigned char *data, size_t len) {
   static const char encoding_table[] =
@@ -85,32 +75,26 @@ static std::vector<unsigned char> compress_zlib(const unsigned char *data,
 }
 
 KittyRenderer::KittyRenderer(int width, int height, int cell_width,
-                             int cell_height)
-    : width_(width), height_(height), cell_width_(cell_width),
+                             int cell_height, std::shared_ptr<TerminalIO> terminal)
+    : terminal_(std::move(terminal)), width_(width), height_(height), cell_width_(cell_width),
       cell_height_(cell_height), tiled_rendering_enabled_(false),
       next_image_id_(1), main_image_id_(0), alt_image_id_(0),
       use_alt_buffer_(false), last_rendered_height_(0) {
-  // Set global instance for dialog cropping
-  setGlobalInstance(this);
   
   // Hide terminal cursor
-  printf("\033[?25l");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[?25l");
+  std::fflush(terminal_->file());
 }
 
 KittyRenderer::~KittyRenderer() {
-  // Clear global instance
-  if (g_kitty_renderer_instance == this) {
-    setGlobalInstance(nullptr);
-  }
   // Clean up - delete all images
-  std::lock_guard<std::mutex> lock(g_terminal_mutex);
-  printf("\033_Ga=d,d=a;\033\\");
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
+  std::fprintf(terminal_->file(), "\033_Ga=d,d=a;\033\\");
   reapSharedMemory(true);
   
   // Show terminal cursor again
-  printf("\033[?25h");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[?25h");
+  std::fflush(terminal_->file());
 }
 
 std::mutex &KittyRenderer::getTerminalMutex() { return g_terminal_mutex; }
@@ -122,7 +106,7 @@ void KittyRenderer::render(const void *buffer, int width, int height,
     return;
   }
 
-  std::lock_guard<std::mutex> lock(g_terminal_mutex);
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   const unsigned char *src_buffer = static_cast<const unsigned char *>(buffer);
   size_t buffer_size = width * height * 4;
@@ -158,13 +142,13 @@ void KittyRenderer::render(const void *buffer, int width, int height,
   
   if (should_render) {
     // Synchronized update: the terminal shows the frame's images all at once
-    printf("\033[?2026h");
+    std::fprintf(terminal_->file(), "\033[?2026h");
     if (force_this_render ||
         !renderPartial(src_buffer, width, height, dirtyRects)) {
       renderMonolithic(src_buffer, width, height);
     }
-    printf("\033[?2026l");
-    fflush(stdout);
+    std::fprintf(terminal_->file(), "\033[?2026l");
+    std::fflush(terminal_->file());
     
     // Store buffer ONLY when we actually rendered
     // This ensures we compare against the last RENDERED frame, not last received
@@ -181,7 +165,7 @@ void KittyRenderer::renderCropped(int exclude_bottom_rows) {
   }
   
   // NOTE: Do NOT lock here - caller already holds the lock!
-  // std::lock_guard<std::mutex> lock(g_terminal_mutex);
+  // std::lock_guard<std::mutex> lock(terminal_->mutex);
   
   // If exclude_bottom_rows is 0, render full frame
   if (exclude_bottom_rows <= 0) {
@@ -191,7 +175,7 @@ void KittyRenderer::renderCropped(int exclude_bottom_rows) {
   
   // Calculate cropped height in pixels
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int total_rows = w.ws_row;
   int visible_rows = total_rows - exclude_bottom_rows;
   
@@ -216,10 +200,10 @@ void KittyRenderer::renderCropped(int exclude_bottom_rows) {
 }
 
 void KittyRenderer::clear() {
-  std::lock_guard<std::mutex> lock(g_terminal_mutex);
-  printf("\033[2J\033[H");
-  printf("\033_Ga=d,d=a;\033\\");
-  fflush(stdout);
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
+  std::fprintf(terminal_->file(), "\033[2J\033[H");
+  std::fprintf(terminal_->file(), "\033_Ga=d,d=a;\033\\");
+  std::fflush(terminal_->file());
 }
 
 void KittyRenderer::renderMonolithic(const unsigned char *buffer, int width,
@@ -231,8 +215,8 @@ void KittyRenderer::renderMonolithic(const unsigned char *buffer, int width,
     // First render: allocate both buffer IDs and clear screen
     main_image_id_ = next_image_id_++;
     alt_image_id_ = next_image_id_++;
-    printf("\033[2J\033[H");
-    fflush(stdout);
+    std::fprintf(terminal_->file(), "\033[2J\033[H");
+    std::fflush(terminal_->file());
     last_rendered_height_ = height;
   }
   
@@ -244,11 +228,11 @@ void KittyRenderer::renderMonolithic(const unsigned char *buffer, int width,
               force_clear_on_next_render_, height, last_rendered_height_);
       fclose(log);
     }
-    printf("\033[2J\033[H"); // Clear screen to remove old text/status bar
+    std::fprintf(terminal_->file(), "\033[2J\033[H"); // Clear screen to remove old text/status bar
     // Screen clear also removes images, so delete image IDs to force recreation
-    printf("\033_Ga=d,d=I,i=%u;\033\\", main_image_id_);
-    printf("\033_Ga=d,d=I,i=%u;\033\\", alt_image_id_);
-    fflush(stdout);
+    std::fprintf(terminal_->file(), "\033_Ga=d,d=I,i=%u;\033\\", main_image_id_);
+    std::fprintf(terminal_->file(), "\033_Ga=d,d=I,i=%u;\033\\", alt_image_id_);
+    std::fflush(terminal_->file());
     deletePatches();
     force_clear_on_next_render_ = false;
     last_rendered_height_ = height;
@@ -261,16 +245,16 @@ void KittyRenderer::renderMonolithic(const unsigned char *buffer, int width,
   uint32_t previous_id = use_alt_buffer_ ? main_image_id_ : alt_image_id_;
   
   // Transmit to current buffer (old buffer stays visible during transmission)
-  printf("\033[H");
+  std::fprintf(terminal_->file(), "\033[H");
   transmitImage(buffer, width, 0, 0, width, height, current_id, kBaseZ);
 
   // The new frame covers everything: drop the previous frame and all patches
-  printf("\033_Ga=d,d=I,i=%u,q=2;\033\\", previous_id);
+  std::fprintf(terminal_->file(), "\033_Ga=d,d=I,i=%u,q=2;\033\\", previous_id);
   deletePatches();
 
   // Move cursor to top-left
-  printf("\033[H");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[H");
+  std::fflush(terminal_->file());
 }
 
 bool KittyRenderer::renderPartial(const unsigned char *buffer, int width,
@@ -312,7 +296,7 @@ bool KittyRenderer::renderPartial(const unsigned char *buffer, int width,
 
   for (Patch &p : rects) {
     p.id = next_patch_id_++;
-    printf("\033[%d;%dH", p.y / cell_height_ + 1, p.x / cell_width_ + 1);
+    std::fprintf(terminal_->file(), "\033[%d;%dH", p.y / cell_height_ + 1, p.x / cell_width_ + 1);
     transmitImage(buffer, width, p.x, p.y, p.w, p.h, p.id,
                   kBaseZ + ++next_patch_z_);
 
@@ -323,7 +307,7 @@ bool KittyRenderer::renderPartial(const unsigned char *buffer, int width,
     };
     for (const Patch &old : patches_) {
       if (covered(old)) {
-        printf("\033_Ga=d,d=I,i=%u,q=2;\033\\", old.id);
+        std::fprintf(terminal_->file(), "\033_Ga=d,d=I,i=%u,q=2;\033\\", old.id);
       }
     }
     patches_.erase(std::remove_if(patches_.begin(), patches_.end(), covered),
@@ -331,13 +315,13 @@ bool KittyRenderer::renderPartial(const unsigned char *buffer, int width,
     patches_.push_back(p);
   }
 
-  printf("\033[H");
+  std::fprintf(terminal_->file(), "\033[H");
   return true;
 }
 
 void KittyRenderer::deletePatches() {
   for (const Patch &p : patches_) {
-    printf("\033_Ga=d,d=I,i=%u,q=2;\033\\", p.id);
+    std::fprintf(terminal_->file(), "\033_Ga=d,d=I,i=%u,q=2;\033\\", p.id);
   }
   patches_.clear();
   next_patch_z_ = 0;
@@ -402,18 +386,18 @@ void KittyRenderer::transmitImage(const unsigned char *buffer, int stride,
       // C=1: leave the cursor where it is
       // m=1/0: more chunks follow
       // q=2: quiet mode (no responses)
-      printf("\033_Ga=T,f=24,s=%d,v=%d,c=%d,r=%d,i=%u,z=%d,C=1,m=%d,q=2;%s\033\\",
+      std::fprintf(terminal_->file(), "\033_Ga=T,f=24,s=%d,v=%d,c=%d,r=%d,i=%u,z=%d,C=1,m=%d,q=2;%s\033\\",
              width, height, cols, rows, image_id, z_index, last_chunk ? 0 : 1,
              chunk.c_str());
       first_chunk = false;
     } else {
       // Subsequent chunks only have m flag and data
-      printf("\033_Gm=%d;%s\033\\", last_chunk ? 0 : 1, chunk.c_str());
+      std::fprintf(terminal_->file(), "\033_Gm=%d;%s\033\\", last_chunk ? 0 : 1, chunk.c_str());
     }
   }
   
   // Ensure all image data is flushed to terminal
-  fflush(stdout);
+  std::fflush(terminal_->file());
 }
 
 bool KittyRenderer::transmitImageShm(const unsigned char *buffer, int stride,
@@ -462,7 +446,7 @@ bool KittyRenderer::transmitImageShm(const unsigned char *buffer, int stride,
 
   // t=s: terminal reads the pixels from shared memory, then unlinks it.
   // S= gives the exact size since macOS rounds shm objects up to a page.
-  printf("\033_Ga=T,t=s,f=32,s=%d,v=%d,S=%zu,c=%d,r=%d,i=%u,z=%d,C=1,q=2;%s\033\\",
+  std::fprintf(terminal_->file(), "\033_Ga=T,t=s,f=32,s=%d,v=%d,S=%zu,c=%d,r=%d,i=%u,z=%d,C=1,q=2;%s\033\\",
          width, height, size, cols, rows, image_id, z_index, encoded.c_str());
 
   pending_shm_.push_back({name, std::chrono::steady_clock::now()});
@@ -487,7 +471,7 @@ void KittyRenderer::reapSharedMemory(bool all) {
 void KittyRenderer::drawDialogOverlay(int start_row, int num_rows, uint32_t rgba_color) {
   // Get terminal dimensions
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   
   int term_width_px = w.ws_xpixel;
   int term_height_px = w.ws_ypixel;
@@ -554,13 +538,13 @@ void KittyRenderer::drawDialogOverlay(int start_row, int num_rows, uint32_t rgba
     
     if (first_chunk) {
       // First chunk: include all metadata and z=2 for above webpage (NO compression)
-      printf("\033_Ga=T,f=24,s=%d,v=%d,c=%d,r=%d,i=%u,z=2,m=%d,q=2;%s\033\\",
+      std::fprintf(terminal_->file(), "\033_Ga=T,f=24,s=%d,v=%d,c=%d,r=%d,i=%u,z=2,m=%d,q=2;%s\033\\",
              overlay_width, overlay_height, cols, rows, overlay_id++, last_chunk ? 0 : 1, chunk.c_str());
       first_chunk = false;
     } else {
-      printf("\033_Gm=%d;%s\033\\", last_chunk ? 0 : 1, chunk.c_str());
+      std::fprintf(terminal_->file(), "\033_Gm=%d;%s\033\\", last_chunk ? 0 : 1, chunk.c_str());
     }
   }
   
-  fflush(stdout);
+  std::fflush(terminal_->file());
 }

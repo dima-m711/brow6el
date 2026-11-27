@@ -62,8 +62,8 @@ CefRefPtr<CefRequestHandler> BrowserClient::GetRequestHandler() {
 
 BrowserClient::BrowserClient(int width, int height, int cell_width,
                              int cell_height, bool supports_sixel,
-                             bool supports_kitty)
-    : width_(width), height_(height), cell_width_(cell_width),
+                             bool supports_kitty, std::shared_ptr<TerminalIO> terminal)
+    : terminal_(std::move(terminal)), width_(width), height_(height), cell_width_(cell_width),
       cell_height_(cell_height), supports_sixel_(supports_sixel),
       supports_kitty_(supports_kitty), is_closing_(false),
       current_selected_index_(-1) {
@@ -81,23 +81,24 @@ BrowserClient::BrowserClient(int width, int height, int cell_width,
   std::string graphics_protocol = config.getGraphicsProtocol();
   
   if (graphics_protocol == "kitty" && supports_kitty) {
-    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width, cell_height);
+    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width, cell_height, terminal_);
   } else if (graphics_protocol == "kitty" && !supports_kitty && supports_sixel) {
     // Fallback to sixel if kitty not supported
     std::cerr << "Warning: Kitty protocol not supported, falling back to Sixel" << std::endl;
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height, terminal_);
   } else if (graphics_protocol == "sixel" && supports_sixel) {
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height, terminal_);
   } else if (graphics_protocol == "sixel" && !supports_sixel && supports_kitty) {
     // Fallback to kitty if sixel not supported
     std::cerr << "Warning: Sixel not supported, falling back to Kitty protocol" << std::endl;
-    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width, cell_height);
+    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width, cell_height, terminal_);
   } else {
     // Last resort: try sixel (will fail later if not supported)
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width, cell_height, terminal_);
   }
   
-  status_bar_ = std::make_unique<StatusBar>();
+  status_bar_ = std::make_unique<StatusBar>(terminal_);
+  status_bar_->setRenderer(dynamic_cast<KittyRenderer *>(renderer_.get()));
 }
 
 void BrowserClient::GetViewRect(CefRefPtr<CefBrowser> browser, CefRect &rect) {
@@ -180,17 +181,18 @@ void BrowserClient::Resize(int width, int height, int cell_width, int cell_heigh
   std::string graphics_protocol = config.getGraphicsProtocol();
   
   if (graphics_protocol == "kitty" && supports_kitty_) {
-    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width_, cell_height_);
+    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width_, cell_height_, terminal_);
   } else if (graphics_protocol == "kitty" && !supports_kitty_ && supports_sixel_) {
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_, terminal_);
   } else if (graphics_protocol == "sixel" && supports_sixel_) {
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_, terminal_);
   } else if (graphics_protocol == "sixel" && !supports_sixel_ && supports_kitty_) {
-    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width_, cell_height_);
+    renderer_ = std::make_unique<KittyRenderer>(width, height, cell_width_, cell_height_, terminal_);
   } else {
-    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_);
+    renderer_ = std::make_unique<SixelRenderer>(width, height, cell_width_, cell_height_, terminal_);
   }
   
+  status_bar_->setRenderer(dynamic_cast<KittyRenderer *>(renderer_.get()));
   LOGB("Browser resized to " << width << "x" << height << ", cells=" << cell_width << "x" << cell_height);
 }
 
@@ -745,7 +747,7 @@ bool BrowserClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
     // Copy selected text from visual mode
     std::string text = msg.substr(27); // Skip "[Brow6el] VISUAL_MODE_COPY:"
     if (!text.empty()) {
-      Clipboard::copyToClipboard(text);
+      Clipboard::copyToClipboard(text, terminal_->out);
       LOGB("Copied selection: " << text.length() << " characters");
     }
     // Visual mode will be exited by the input handler (y key)
@@ -815,8 +817,8 @@ void BrowserClient::OnTitleChange(CefRefPtr<CefBrowser> browser,
   LOGB("OnTitleChange called: " << page_title);
 
   // Use printf and fflush for immediate output
-  printf("\033]0;%s\007", window_title.c_str());
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033]0;%s\007", window_title.c_str());
+  std::fflush(terminal_->file());
 
   // Show title in status bar
   if (status_bar_) {
@@ -2071,7 +2073,7 @@ void BrowserClient::CopyCurrentURL() {
 
   std::string url = browser_->GetMainFrame()->GetURL().ToString();
   if (!url.empty()) {
-    Clipboard::copyToClipboard(url);
+    Clipboard::copyToClipboard(url, terminal_->out);
     LOGB("Copied URL to clipboard: " << url);
   }
 }

@@ -33,94 +33,61 @@ static int getVisualWidth(const std::string &str) {
   return (width >= 0) ? width : str.length();
 }
 
-// Helper to prepare for showing dialogs (crop renderer if using Kitty)
-static void prepareDialogArea(int dialog_rows) {
-  ProfileConfig &config = ProfileConfig::getInstance();
-  if (config.getGraphicsProtocol() == "kitty") {
-    // Get renderer instance and crop it to exclude dialog area
-    KittyRenderer* renderer = KittyRenderer::getGlobalInstance();
-    if (renderer) {
-      renderer->renderCropped(dialog_rows);
-    }
+void StatusBar::prepareDialogArea(int rows) {
+  if (renderer_) renderer_->renderCropped(rows);
+}
+
+void StatusBar::prepareDialogArea() {
+  if (renderer_) {
+    std::fprintf(terminal_->file(), "\033_Ga=d,d=a;\033\\");
+    std::fflush(terminal_->file());
   }
 }
 
-// Legacy prepareDialogArea without parameter - just delete images
-static void prepareDialogArea() {
-  ProfileConfig &config = ProfileConfig::getInstance();
-  if (config.getGraphicsProtocol() == "kitty") {
-    // Just delete all images
-    printf("\033_Ga=d,d=a;\033\\");
-    fflush(stdout);
-  }
-}
-
-// Helper to get KittyRenderer instance for cropping
-static KittyRenderer* getKittyRenderer() {
-  // We need access to the renderer - will be set by browser_client
-  static KittyRenderer* renderer = nullptr;
-  return renderer;
-}
-
-// Helper to crop and re-render for dialogs
-static void cropKittyImageForDialog(int start_row, int num_rows) {
-  ProfileConfig &config = ProfileConfig::getInstance();
-  if (config.getGraphicsProtocol() != "kitty") {
-    return; // Not using Kitty
-  }
-  
-  // Delete all images
-  printf("\033_Ga=d,d=a;\033\\");
-  fflush(stdout);
-  
-  // Note: Cropped re-render would require access to renderer instance
-  // For now, just delete - browser will re-render on dialog close
-}
-
-
-StatusBar::StatusBar() : is_showing_(false), current_selected_(0) {}
+StatusBar::StatusBar(std::shared_ptr<TerminalIO> terminal)
+    : terminal_(std::move(terminal)), is_showing_(false), current_selected_(0) {}
 
 StatusBar::~StatusBar() { clear(); }
 
-void StatusBar::saveCursorPosition() { std::cout << "\033[s" << std::flush; }
+void StatusBar::saveCursorPosition() { terminal_->out << "\033[s" << std::flush; }
 
-void StatusBar::restoreCursorPosition() { std::cout << "\033[u" << std::flush; }
+void StatusBar::restoreCursorPosition() { terminal_->out << "\033[u" << std::flush; }
 
 void StatusBar::clearStatusArea() {
   // Get terminal size
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Clear bottom half of screen (where dialogs appear) more aggressively for Kitty
   ProfileConfig &config = ProfileConfig::getInstance();
   if (config.getGraphicsProtocol() == "kitty") {
     // Clear entire screen to remove all dialog text
-    std::cout << "\033[2J";
+    terminal_->out << "\033[2J";
   } else {
     // For sixel, just clear bottom half
     int clear_start = rows / 2;
     for (int i = clear_start; i <= rows; i++) {
-      std::cout << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
+      terminal_->out << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
     }
   }
-  std::cout << std::flush;
+  terminal_->out << std::flush;
 }
 
 void StatusBar::clear(bool redraw_title) {
   // For Kitty: clear entire screen to remove dialog text
   ProfileConfig &config = ProfileConfig::getInstance();
   if (config.getGraphicsProtocol() == "kitty") {
-    std::cout << "\033[2J\033[H" << std::flush;
+    terminal_->out << "\033[2J\033[H" << std::flush;
     // Delete all images
-    printf("\033_Ga=d,d=a;\033\\");
-    fflush(stdout);
+    std::fprintf(terminal_->file(), "\033_Ga=d,d=a;\033\\");
+    std::fflush(terminal_->file());
     
     // Small delay to ensure terminal processes clear before re-rendering
     usleep(20000); // 20ms
     
     // Force immediate re-render of full frame to cover dialog text
-    KittyRenderer* renderer = KittyRenderer::getGlobalInstance();
+    KittyRenderer* renderer = renderer_;
     if (renderer && !renderer->getPrevBuffer().empty()) {
       // Re-render full frame (0 = no cropping)
       renderer->renderCropped(0);
@@ -150,7 +117,7 @@ void StatusBar::showTitle(const std::string &title, const char *mode_prefix) {
   if (shutdown_mode_)
     return; // Don't update during shutdown
 
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
   
   // Don't overwrite active dialogs - they take priority over title updates
   if (is_showing_) {
@@ -170,7 +137,7 @@ void StatusBar::showTitle(const std::string &title, const char *mode_prefix) {
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -228,124 +195,124 @@ void StatusBar::showTitle(const std::string &title, const char *mode_prefix) {
                          strstr(term_program, "ghostty") == NULL));
   
   if (is_real_xterm) {
-    std::cout << "\033[" << (rows - 1) << ";1H";
-    std::cout << "\033#5"; // Force single-width on line above
-    std::cout << "\033[2K"; // Clear line above
+    terminal_->out << "\033[" << (rows - 1) << ";1H";
+    terminal_->out << "\033#5"; // Force single-width on line above
+    terminal_->out << "\033[2K"; // Clear line above
   }
   
-  std::cout << "\033[" << rows << ";1H";
+  terminal_->out << "\033[" << rows << ";1H";
   if (is_real_xterm) {
-    std::cout << "\033#5"; // Force single-width line (DECSWL) - xterm only
+    terminal_->out << "\033#5"; // Force single-width line (DECSWL) - xterm only
   }
-  std::cout << "\033[2K"; // Clear status line
-  std::cout << "\033[" << rows << ";1H"; // Reposition
-  std::cout << "\033[44m\033[97m"; // Blue background, white text
-  std::cout << " " << display_title;
-  std::cout << std::string(padding, ' '); // Padding
-  std::cout << mode_str << " ";
-  std::cout << "\033[K";  // Clear to end of line (with current background)
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[2K"; // Clear status line
+  terminal_->out << "\033[" << rows << ";1H"; // Reposition
+  terminal_->out << "\033[44m\033[97m"; // Blue background, white text
+  terminal_->out << " " << display_title;
+  terminal_->out << std::string(padding, ' '); // Padding
+  terminal_->out << mode_str << " ";
+  terminal_->out << "\033[K";  // Clear to end of line (with current background)
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
 
 void StatusBar::showMessage(const std::string &message) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Move to bottom line
-  std::cout << "\033[" << rows << ";1H";
-  std::cout << "\033[44m\033[97m"; // Blue background, white text
-  std::cout << " " << message;
-  std::cout << "\033[K";  // Clear to end of line
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[" << rows << ";1H";
+  terminal_->out << "\033[44m\033[97m"; // Blue background, white text
+  terminal_->out << " " << message;
+  terminal_->out << "\033[K";  // Clear to end of line
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
 
 void StatusBar::showURLInput(const std::string &current_url) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
   // No prepareDialogArea - single line doesn't need cropping
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Move to bottom line
-  std::cout << "\033[" << rows << ";1H";
-  std::cout << "\033[44m\033[97m"; // Blue background, white text
-  std::cout << " URL: " << current_url << kInputCursor;
-  std::cout << "\033[K";  // Clear to end of line
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[" << rows << ";1H";
+  terminal_->out << "\033[44m\033[97m"; // Blue background, white text
+  terminal_->out << " URL: " << current_url << kInputCursor;
+  terminal_->out << "\033[K";  // Clear to end of line
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
 
 void StatusBar::showSearchInput(const std::string &query, int current, int total) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Move to bottom line
-  std::cout << "\033[" << rows << ";1H";
-  std::cout << "\033[44m\033[97m"; // Blue background, white text
-  std::cout << " Find: " << query << kInputCursor;
+  terminal_->out << "\033[" << rows << ";1H";
+  terminal_->out << "\033[44m\033[97m"; // Blue background, white text
+  terminal_->out << " Find: " << query << kInputCursor;
   
   // Show match count if available
   if (total > 0) {
-    std::cout << " [" << current << "/" << total << "]";
+    terminal_->out << " [" << current << "/" << total << "]";
   }
   
-  std::cout << "\033[K";  // Clear to end of line
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[K";  // Clear to end of line
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
 
 void StatusBar::showFileInput(const std::string &default_path) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
   // No prepareDialogArea - single line doesn't need cropping
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Move to bottom line
-  std::cout << "\033[" << rows << ";1H";
-  std::cout << "\033[44m\033[97m"; // Blue background, white text
-  std::cout << " File: " << default_path << kInputCursor;
-  std::cout << "\033[K";  // Clear to end of line
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[" << rows << ";1H";
+  terminal_->out << "\033[44m\033[97m"; // Blue background, white text
+  terminal_->out << " File: " << default_path << kInputCursor;
+  terminal_->out << "\033[K";  // Clear to end of line
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
 
 void StatusBar::showAuthDialog(const std::string &input_display,
                                 const std::string &realm) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
   
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Use bottom 4 lines for auth dialog
@@ -356,30 +323,30 @@ void StatusBar::showAuthDialog(const std::string &input_display,
   
   // Clear the dialog area
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i << ";1H\033[2K";
+    terminal_->out << "\033[" << i << ";1H\033[2K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout << " 🔒 Authentication Required";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out << " 🔒 Authentication Required";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show realm
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " Realm: " << realm;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " Realm: " << realm;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Input line with current field and value
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " " << input_display << kInputCursor;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " " << input_display << kInputCursor;
+  terminal_->out << "\033[K\033[0m\n";
   
   // Instructions
-  std::cout << "\033[40m\033[90m"; // Dark gray text
-  std::cout << " (Enter to move to password, Esc to cancel)";
-  std::cout << "\033[K\033[0m";
-  std::cout << std::flush;
+  terminal_->out << "\033[40m\033[90m"; // Dark gray text
+  terminal_->out << " (Enter to move to password, Esc to cancel)";
+  terminal_->out << "\033[K\033[0m";
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
@@ -390,7 +357,7 @@ void StatusBar::showComboboxOptions(const std::vector<std::string> &options,
     return;
   }
 
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   // Save state for redrawing
   is_showing_ = true;
@@ -400,7 +367,7 @@ void StatusBar::showComboboxOptions(const std::vector<std::string> &options,
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -420,17 +387,17 @@ void StatusBar::showComboboxOptions(const std::vector<std::string> &options,
 
   // Clear the entire options area
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i
+    terminal_->out << "\033[" << i
               << ";1H\033[2K"; // Move to line and clear entire line
   }
-  std::cout << std::flush; // Ensure clearing is complete before redrawing
+  terminal_->out << std::flush; // Ensure clearing is complete before redrawing
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out
       << " Select option (↑↓ to navigate, Enter to confirm, Esc to close): ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[K\033[0m";
 
   // Determine which options to show (with scrolling)
   int start_idx = 0;
@@ -452,47 +419,47 @@ void StatusBar::showComboboxOptions(const std::vector<std::string> &options,
     }
 
     // Position at specific line
-    std::cout << "\033[" << option_line << ";1H";
+    terminal_->out << "\033[" << option_line << ";1H";
 
     // Highlight selected option
     if (opt_idx == selected_index) {
-      std::cout << "\033[42m\033[30m"; // Green background, black text
-      std::cout << " ► " << option;
+      terminal_->out << "\033[42m\033[30m"; // Green background, black text
+      terminal_->out << " ► " << option;
     } else {
-      std::cout << "\033[40m\033[97m"; // Black background, white text
-      std::cout << "   " << option;
+      terminal_->out << "\033[40m\033[97m"; // Black background, white text
+      terminal_->out << "   " << option;
     }
-    std::cout << "\033[K\033[0m"; // Clear to end of line and reset
+    terminal_->out << "\033[K\033[0m"; // Clear to end of line and reset
     option_line++;
   }
 
   // Show scroll indicators if needed (on a separate line after options)
   if (start_idx > 0 || (start_idx + max_display) < options.size()) {
-    std::cout << "\033[" << option_line << ";1H"; // Position on next line
-    std::cout << "\033[44m\033[97m";              // Blue background
+    terminal_->out << "\033[" << option_line << ";1H"; // Position on next line
+    terminal_->out << "\033[44m\033[97m";              // Blue background
     if (start_idx > 0) {
-      std::cout << " ▲ More above";
+      terminal_->out << " ▲ More above";
     }
     if ((start_idx + max_display) < options.size()) {
       if (start_idx > 0)
-        std::cout << "  ";
-      std::cout << " ▼ More below";
+        terminal_->out << "  ";
+      terminal_->out << " ▼ More below";
     }
-    std::cout << "\033[K\033[0m\n";
+    terminal_->out << "\033[K\033[0m\n";
   }
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 }
 
 void StatusBar::showConsole(const std::vector<std::string> &logs,
                             const std::string &input, int scroll_offset) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -508,16 +475,16 @@ void StatusBar::showConsole(const std::vector<std::string> &logs,
 
   // Clear the entire console area from start_line to bottom of screen
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i
+    terminal_->out << "\033[" << i
               << ";1H\033[2K"; // Move to line and clear entire line
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out
       << " JavaScript Console (↑↓ scroll, Esc to close, Enter to execute) ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[K\033[0m";
 
   // Calculate how many log lines we can show
   int log_display_lines = console_height - 3; // Header + input line + border
@@ -537,40 +504,40 @@ void StatusBar::showConsole(const std::vector<std::string> &logs,
       log = log.substr(0, cols - 5) + "...";
     }
 
-    std::cout << "\033[" << log_line << ";1H"; // Position at specific line
-    std::cout << "\033[40m\033[97m";           // Black background, white text
-    std::cout << " " << log;
-    std::cout << "\033[K\033[0m"; // Clear rest of line
+    terminal_->out << "\033[" << log_line << ";1H"; // Position at specific line
+    terminal_->out << "\033[40m\033[97m";           // Black background, white text
+    terminal_->out << " " << log;
+    terminal_->out << "\033[K\033[0m"; // Clear rest of line
     log_line++;
   }
 
   // Fill remaining lines (clear any leftover content)
   int input_line = start_line + console_height - 2;
   while (log_line < input_line) {
-    std::cout << "\033[" << log_line << ";1H\033[K";
+    terminal_->out << "\033[" << log_line << ";1H\033[K";
     log_line++;
   }
 
   // Show scroll indicators
   if (total_logs > log_display_lines) {
-    std::cout << "\033[" << input_line << ";1H";
-    std::cout << "\033[44m\033[97m";
-    std::cout << " [" << (end_idx - start_idx) << "/" << total_logs
+    terminal_->out << "\033[" << input_line << ";1H";
+    terminal_->out << "\033[44m\033[97m";
+    terminal_->out << " [" << (end_idx - start_idx) << "/" << total_logs
               << " messages]";
     if (start_idx > 0)
-      std::cout << " ▲";
+      terminal_->out << " ▲";
     if (end_idx < total_logs)
-      std::cout << " ▼";
-    std::cout << "\033[K\033[0m";
+      terminal_->out << " ▼";
+    terminal_->out << "\033[K\033[0m";
   }
 
   // Draw input line
-  std::cout << "\033[" << (rows - 1) << ";1H";
-  std::cout << "\033[42m\033[30m"; // Green background, black text
-  std::cout << " > " << input << kInputCursor;
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[" << (rows - 1) << ";1H";
+  terminal_->out << "\033[42m\033[30m"; // Green background, black text
+  terminal_->out << " > " << input << kInputCursor;
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 }
 
@@ -586,12 +553,12 @@ void StatusBar::redraw() {
 }
 
 void StatusBar::showPopupConfirm(const std::string &url) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -604,14 +571,14 @@ void StatusBar::showPopupConfirm(const std::string &url) {
 
   // Clear area
   for (int i = 0; i < 5; i++) {
-    std::cout << "\033[" << (start_line + i) << ";1H\033[K";
+    terminal_->out << "\033[" << (start_line + i) << ";1H\033[K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[43m\033[30m\033[1m"; // Yellow background, black bold text
-  std::cout << " ⚠ Open in New Window? ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[43m\033[30m\033[1m"; // Yellow background, black bold text
+  terminal_->out << " ⚠ Open in New Window? ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show URL (truncate if needed)
   std::string display_url = url;
@@ -620,34 +587,34 @@ void StatusBar::showPopupConfirm(const std::string &url) {
     display_url = display_url.substr(0, max_url_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " " << display_url;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " " << display_url;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Empty line
-  std::cout << "\033[K\n";
+  terminal_->out << "\033[K\n";
 
   // Show options
-  std::cout << "\033[42m\033[30m\033[1m"; // Green background, black bold text
-  std::cout << " [y] Yes - Open in current tab ";
-  std::cout << "\033[0m ";
-  std::cout << "\033[41m\033[97m\033[1m"; // Red background, white bold text
-  std::cout << " [n] No - Cancel ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[42m\033[30m\033[1m"; // Green background, black bold text
+  terminal_->out << " [y] Yes - Open in current tab ";
+  terminal_->out << "\033[0m ";
+  terminal_->out << "\033[41m\033[97m\033[1m"; // Red background, white bold text
+  terminal_->out << " [n] No - Cancel ";
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 
   is_showing_ = true;
 }
 
 void StatusBar::showJSAlert(const std::string &message) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -660,14 +627,14 @@ void StatusBar::showJSAlert(const std::string &message) {
 
   // Clear area
   for (int i = 0; i < 5; i++) {
-    std::cout << "\033[" << (start_line + i) << ";1H\033[K";
+    terminal_->out << "\033[" << (start_line + i) << ";1H\033[K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout << " ℹ JavaScript Alert ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out << " ℹ JavaScript Alert ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show message (truncate if needed)
   std::string display_msg = message;
@@ -676,31 +643,31 @@ void StatusBar::showJSAlert(const std::string &message) {
     display_msg = display_msg.substr(0, max_msg_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " " << display_msg;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " " << display_msg;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Empty line
-  std::cout << "\033[K\n";
+  terminal_->out << "\033[K\n";
 
   // Show option
-  std::cout << "\033[42m\033[30m\033[1m"; // Green background, black bold text
-  std::cout << " [Enter] OK ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[42m\033[30m\033[1m"; // Green background, black bold text
+  terminal_->out << " [Enter] OK ";
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 
   is_showing_ = true;
 }
 
 void StatusBar::showJSConfirm(const std::string &message) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -713,14 +680,14 @@ void StatusBar::showJSConfirm(const std::string &message) {
 
   // Clear area
   for (int i = 0; i < 5; i++) {
-    std::cout << "\033[" << (start_line + i) << ";1H\033[K";
+    terminal_->out << "\033[" << (start_line + i) << ";1H\033[K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[43m\033[30m\033[1m"; // Yellow background, black bold text
-  std::cout << " ⚠ JavaScript Confirm ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[43m\033[30m\033[1m"; // Yellow background, black bold text
+  terminal_->out << " ⚠ JavaScript Confirm ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show message (truncate if needed)
   std::string display_msg = message;
@@ -729,22 +696,22 @@ void StatusBar::showJSConfirm(const std::string &message) {
     display_msg = display_msg.substr(0, max_msg_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " " << display_msg;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " " << display_msg;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Empty line
-  std::cout << "\033[K\n";
+  terminal_->out << "\033[K\n";
 
   // Show options
-  std::cout << "\033[42m\033[30m\033[1m"; // Green background, black bold text
-  std::cout << " [y] OK ";
-  std::cout << "\033[0m ";
-  std::cout << "\033[41m\033[97m\033[1m"; // Red background, white bold text
-  std::cout << " [n] Cancel ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[42m\033[30m\033[1m"; // Green background, black bold text
+  terminal_->out << " [y] OK ";
+  terminal_->out << "\033[0m ";
+  terminal_->out << "\033[41m\033[97m\033[1m"; // Red background, white bold text
+  terminal_->out << " [n] Cancel ";
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 
   is_showing_ = true;
@@ -752,12 +719,12 @@ void StatusBar::showJSConfirm(const std::string &message) {
 
 void StatusBar::showJSPrompt(const std::string &message,
                              const std::string &default_value) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -770,14 +737,14 @@ void StatusBar::showJSPrompt(const std::string &message,
 
   // Clear area
   for (int i = 0; i < 5; i++) {
-    std::cout << "\033[" << (start_line + i) << ";1H\033[K";
+    terminal_->out << "\033[" << (start_line + i) << ";1H\033[K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[45m\033[97m\033[1m"; // Magenta background, white bold text
-  std::cout << " ✎ JavaScript Prompt ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[45m\033[97m\033[1m"; // Magenta background, white bold text
+  terminal_->out << " ✎ JavaScript Prompt ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show message (truncate if needed)
   std::string display_msg = message;
@@ -786,21 +753,21 @@ void StatusBar::showJSPrompt(const std::string &message,
     display_msg = display_msg.substr(0, max_msg_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " " << display_msg;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " " << display_msg;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show input line with default value
-  std::cout << "\033[40m\033[93m"; // Black background, yellow text
-  std::cout << " > " << default_value << kInputCursor;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[93m"; // Black background, yellow text
+  terminal_->out << " > " << default_value << kInputCursor;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show help
-  std::cout << "\033[40m\033[90m"; // Black background, gray text
-  std::cout << " [Enter] OK  [ESC] Cancel";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[40m\033[90m"; // Black background, gray text
+  terminal_->out << " [Enter] OK  [ESC] Cancel";
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 
   is_showing_ = true;
@@ -808,12 +775,12 @@ void StatusBar::showJSPrompt(const std::string &message,
 
 void StatusBar::showDownloadConfirm(const std::string &filename,
                                     const std::string &url) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -826,14 +793,14 @@ void StatusBar::showDownloadConfirm(const std::string &filename,
 
   // Clear area
   for (int i = 0; i < 6; i++) {
-    std::cout << "\033[" << (start_line + i) << ";1H\033[K";
+    terminal_->out << "\033[" << (start_line + i) << ";1H\033[K";
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[46m\033[30m\033[1m"; // Cyan background, black bold text
-  std::cout << " ⬇ Download File? ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[46m\033[30m\033[1m"; // Cyan background, black bold text
+  terminal_->out << " ⬇ Download File? ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show filename (truncate if needed)
   std::string display_name = filename;
@@ -842,9 +809,9 @@ void StatusBar::showDownloadConfirm(const std::string &filename,
     display_name = display_name.substr(0, max_name_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[97m"; // Black background, white text
-  std::cout << " File: " << display_name;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[97m"; // Black background, white text
+  terminal_->out << " File: " << display_name;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Show URL (truncate if needed)
   std::string display_url = url;
@@ -852,22 +819,22 @@ void StatusBar::showDownloadConfirm(const std::string &filename,
     display_url = display_url.substr(0, max_name_len - 3) + "...";
   }
 
-  std::cout << "\033[40m\033[90m"; // Black background, gray text
-  std::cout << " From: " << display_url;
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[40m\033[90m"; // Black background, gray text
+  terminal_->out << " From: " << display_url;
+  terminal_->out << "\033[K\033[0m\n";
 
   // Empty line
-  std::cout << "\033[K\n";
+  terminal_->out << "\033[K\n";
 
   // Show options
-  std::cout << "\033[42m\033[30m\033[1m"; // Green background, black bold text
-  std::cout << " [y] Download to ~/Downloads ";
-  std::cout << "\033[0m ";
-  std::cout << "\033[41m\033[97m\033[1m"; // Red background, white bold text
-  std::cout << " [n] Cancel ";
-  std::cout << "\033[K\033[0m";
+  terminal_->out << "\033[42m\033[30m\033[1m"; // Green background, black bold text
+  terminal_->out << " [y] Download to ~/Downloads ";
+  terminal_->out << "\033[0m ";
+  terminal_->out << "\033[41m\033[97m\033[1m"; // Red background, white bold text
+  terminal_->out << " [n] Cancel ";
+  terminal_->out << "\033[K\033[0m";
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 
   is_showing_ = true;
@@ -876,35 +843,35 @@ void StatusBar::showDownloadConfirm(const std::string &filename,
 void StatusBar::showBookmarks(const std::vector<std::string> &bookmarks,
                               int selected_index) {
   if (bookmarks.empty()) {
-    std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+    std::lock_guard<std::mutex> lock(terminal_->mutex);
 
     saveCursorPosition();
     prepareDialogArea();
 
     struct winsize w;
-    ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+    ioctl(terminal_->output(), TIOCGWINSZ, &w);
     int rows = w.ws_row;
 
     // Clear status area
     clearStatusArea();
 
-    std::cout << "\033[" << (rows - 2) << ";1H";
-    std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-    std::cout << " 📚 Bookmarks ";
-    std::cout << "\033[K\033[0m\n";
+    terminal_->out << "\033[" << (rows - 2) << ";1H";
+    terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+    terminal_->out << " 📚 Bookmarks ";
+    terminal_->out << "\033[K\033[0m\n";
 
-    std::cout << "\033[40m\033[97m"; // Black background, white text
-    std::cout << " No bookmarks yet. Press 'd' to bookmark current page.";
-    std::cout << "\033[K\033[0m";
+    terminal_->out << "\033[40m\033[97m"; // Black background, white text
+    terminal_->out << " No bookmarks yet. Press 'd' to bookmark current page.";
+    terminal_->out << "\033[K\033[0m";
 
-    std::cout << std::flush;
+    terminal_->out << std::flush;
     restoreCursorPosition();
 
     is_showing_ = true;
     return;
   }
 
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   // Save state for redrawing
   is_showing_ = true;
@@ -914,7 +881,7 @@ void StatusBar::showBookmarks(const std::vector<std::string> &bookmarks,
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -930,16 +897,16 @@ void StatusBar::showBookmarks(const std::vector<std::string> &bookmarks,
 
   // Clear the entire dialog area from start_line to bottom of screen
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
+    terminal_->out << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out
       << " 📚 Bookmarks (↑↓/jk navigate, Enter open, d delete, b/Esc close) ";
-  std::cout << "\033[K\033[0m" << std::flush;
-  std::cout << "\n";
+  terminal_->out << "\033[K\033[0m" << std::flush;
+  terminal_->out << "\n";
 
   // Determine which bookmarks to show (with scrolling)
   int start_idx = 0;
@@ -961,66 +928,66 @@ void StatusBar::showBookmarks(const std::vector<std::string> &bookmarks,
 
     // Highlight selected bookmark
     if (opt_idx == selected_index) {
-      std::cout << "\033[42m\033[30m"; // Green background, black text
-      std::cout << " ► " << bookmark;
+      terminal_->out << "\033[42m\033[30m"; // Green background, black text
+      terminal_->out << " ► " << bookmark;
     } else {
-      std::cout << "\033[40m\033[97m"; // Black background, white text
-      std::cout << "   " << bookmark;
+      terminal_->out << "\033[40m\033[97m"; // Black background, white text
+      terminal_->out << "   " << bookmark;
     }
-    std::cout << "\033[K\033[0m" << std::flush;
-    std::cout << "\n"; // Clear to end of line and reset
+    terminal_->out << "\033[K\033[0m" << std::flush;
+    terminal_->out << "\n"; // Clear to end of line and reset
   }
 
   // Show scroll indicators if needed
   if (start_idx > 0 || (start_idx + max_display) < bookmarks.size()) {
-    std::cout << "\033[44m\033[97m"; // Blue background
+    terminal_->out << "\033[44m\033[97m"; // Blue background
     if (start_idx > 0) {
-      std::cout << " ▲ More above";
+      terminal_->out << " ▲ More above";
     }
     if ((start_idx + max_display) < bookmarks.size()) {
       if (start_idx > 0)
-        std::cout << "  ";
-      std::cout << " ▼ More below";
+        terminal_->out << "  ";
+      terminal_->out << " ▼ More below";
     }
-    std::cout << "\033[K\033[0m\n";
+    terminal_->out << "\033[K\033[0m\n";
   }
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 }
 
 void StatusBar::showUserScripts(const std::vector<std::string> &scripts,
                                 int selected_index) {
   if (scripts.empty()) {
-    std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+    std::lock_guard<std::mutex> lock(terminal_->mutex);
 
     saveCursorPosition();
     prepareDialogArea();
 
     struct winsize w;
-    ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+    ioctl(terminal_->output(), TIOCGWINSZ, &w);
     int rows = w.ws_row;
 
     // Clear status area
     clearStatusArea();
 
-    std::cout << "\033[" << (rows - 2) << ";1H";
-    std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-    std::cout << " 📜 User Scripts ";
-    std::cout << "\033[K\033[0m\n";
+    terminal_->out << "\033[" << (rows - 2) << ";1H";
+    terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+    terminal_->out << " 📜 User Scripts ";
+    terminal_->out << "\033[K\033[0m\n";
 
-    std::cout << "\033[40m\033[97m"; // Black background, white text
-    std::cout << " No scripts found in ~/.brow6el_userscripts/";
-    std::cout << "\033[K\033[0m";
+    terminal_->out << "\033[40m\033[97m"; // Black background, white text
+    terminal_->out << " No scripts found in ~/.brow6el_userscripts/";
+    terminal_->out << "\033[K\033[0m";
 
-    std::cout << std::flush;
+    terminal_->out << std::flush;
     restoreCursorPosition();
 
     is_showing_ = true;
     return;
   }
 
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   // Save state for redrawing
   is_showing_ = true;
@@ -1030,7 +997,7 @@ void StatusBar::showUserScripts(const std::vector<std::string> &scripts,
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -1046,14 +1013,14 @@ void StatusBar::showUserScripts(const std::vector<std::string> &scripts,
 
   // Clear the entire dialog area from start_line to bottom of screen
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
+    terminal_->out << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
   }
 
   // Draw header
-  std::cout << "\033[" << start_line << ";1H";
-  std::cout << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
-  std::cout << " 📜 User Scripts (↑↓ navigate, Enter inject, Esc close) ";
-  std::cout << "\033[K\033[0m\n";
+  terminal_->out << "\033[" << start_line << ";1H";
+  terminal_->out << "\033[44m\033[97m\033[1m"; // Blue background, white bold text
+  terminal_->out << " 📜 User Scripts (↑↓ navigate, Enter inject, Esc close) ";
+  terminal_->out << "\033[K\033[0m\n";
 
   // Determine which scripts to show (with scrolling)
   int start_idx = 0;
@@ -1075,35 +1042,35 @@ void StatusBar::showUserScripts(const std::vector<std::string> &scripts,
 
     // Highlight selected script
     if (opt_idx == selected_index) {
-      std::cout << "\033[42m\033[30m"; // Green background, black text
-      std::cout << " ► " << script_name;
+      terminal_->out << "\033[42m\033[30m"; // Green background, black text
+      terminal_->out << " ► " << script_name;
     } else {
-      std::cout << "\033[40m\033[97m"; // Black background, white text
-      std::cout << "   " << script_name;
+      terminal_->out << "\033[40m\033[97m"; // Black background, white text
+      terminal_->out << "   " << script_name;
     }
-    std::cout << "\033[K\033[0m\n"; // Clear to end of line and reset
+    terminal_->out << "\033[K\033[0m\n"; // Clear to end of line and reset
   }
 
   // Show scroll indicators if needed
   if (start_idx > 0 || (start_idx + max_display) < scripts.size()) {
-    std::cout << "\033[44m\033[97m"; // Blue background
+    terminal_->out << "\033[44m\033[97m"; // Blue background
     if (start_idx > 0) {
-      std::cout << " ▲ More above";
+      terminal_->out << " ▲ More above";
     }
     if ((start_idx + max_display) < scripts.size()) {
       if (start_idx > 0)
-        std::cout << "  ";
-      std::cout << " ▼ More below";
+        terminal_->out << "  ";
+      terminal_->out << " ▼ More below";
     }
-    std::cout << "\033[K\033[0m\n";
+    terminal_->out << "\033[K\033[0m\n";
   }
 
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 }
 
 void StatusBar::showHintInput(const std::string &input, int hint_count) {
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
 
   is_showing_ = true;
   // Don't set current_title_ - we don't want "Hint Mode" to persist after ESC
@@ -1111,16 +1078,16 @@ void StatusBar::showHintInput(const std::string &input, int hint_count) {
   saveCursorPosition();
 
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
 
   // Move to bottom line
-  std::cout << "\033[" << rows << ";1H";
-  std::cout << "\033[43m\033[30m"; // Yellow background, black text
-  std::cout << " Hint: " << input;
-  std::cout << "\033[K";  // Clear to end of line
-  std::cout << "\033[0m"; // Reset colors
-  std::cout << std::flush;
+  terminal_->out << "\033[" << rows << ";1H";
+  terminal_->out << "\033[43m\033[30m"; // Yellow background, black text
+  terminal_->out << " Hint: " << input;
+  terminal_->out << "\033[K";  // Clear to end of line
+  terminal_->out << "\033[0m"; // Reset colors
+  terminal_->out << std::flush;
 
   restoreCursorPosition();
 }
@@ -1128,11 +1095,11 @@ void StatusBar::showHintInput(const std::string &input, int hint_count) {
 void StatusBar::showDownloadManager(const std::vector<std::string> &downloads,
                                     int selected_index) {
   if (downloads.empty()) {
-    std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+    std::lock_guard<std::mutex> lock(terminal_->mutex);
     saveCursorPosition();
     
     struct winsize w;
-    ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+    ioctl(terminal_->output(), TIOCGWINSZ, &w);
     int rows = w.ws_row;
 
     // Use same height calculation as non-empty case
@@ -1144,27 +1111,27 @@ void StatusBar::showDownloadManager(const std::vector<std::string> &downloads,
 
     // Clear the entire dialog area from start_line to bottom of screen
     for (int i = start_line; i <= rows; i++) {
-      std::cout << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
+      terminal_->out << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
     }
 
-    std::cout
+    terminal_->out
         << "\033[" << start_line
         << ";1H\033[44m\033[97m\033[1m 📥 Download Manager \033[K\033[0m\n";
-    std::cout << "\033[40m\033[97m No downloads yet.\033[K\033[0m"
+    terminal_->out << "\033[40m\033[97m No downloads yet.\033[K\033[0m"
               << std::flush;
     restoreCursorPosition();
     is_showing_ = true;
     return;
   }
 
-  std::lock_guard<std::mutex> lock(SixelRenderer::getTerminalMutex());
+  std::lock_guard<std::mutex> lock(terminal_->mutex);
   is_showing_ = true;
   current_options_ = downloads;
   current_selected_ = selected_index;
   saveCursorPosition();
   
   struct winsize w;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &w);
+  ioctl(terminal_->output(), TIOCGWINSZ, &w);
   int rows = w.ws_row;
   int cols = w.ws_col;
 
@@ -1180,10 +1147,10 @@ void StatusBar::showDownloadManager(const std::vector<std::string> &downloads,
 
   // Clear the entire dialog area from start_line to bottom of screen
   for (int i = start_line; i <= rows; i++) {
-    std::cout << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
+    terminal_->out << "\033[" << i << ";1H\033[2K"; // Move to line and clear entire line
   }
 
-  std::cout << "\033[" << start_line
+  terminal_->out << "\033[" << start_line
             << ";1H\033[44m\033[97m\033[1m 📥 Download Manager (↑↓ navigate, x "
                "cancel, c clear, m/Esc close) \033[K\033[0m\n";
 
@@ -1200,11 +1167,11 @@ void StatusBar::showDownloadManager(const std::vector<std::string> &downloads,
       download = download.substr(0, max_width - 3) + "...";
     }
     if (opt_idx == selected_index) {
-      std::cout << "\033[42m\033[30m ► " << download << "\033[K\033[0m\n";
+      terminal_->out << "\033[42m\033[30m ► " << download << "\033[K\033[0m\n";
     } else {
-      std::cout << "\033[40m\033[97m   " << download << "\033[K\033[0m\n";
+      terminal_->out << "\033[40m\033[97m   " << download << "\033[K\033[0m\n";
     }
   }
-  std::cout << std::flush;
+  terminal_->out << std::flush;
   restoreCursorPosition();
 }

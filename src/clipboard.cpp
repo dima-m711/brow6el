@@ -48,7 +48,7 @@ std::string base64_encode(const std::string &input) {
   return ret;
 }
 
-void copyToClipboard(const std::string &text) {
+void copyToClipboard(const std::string &text, std::ostream &output) {
   if (text.empty()) {
     return;
   }
@@ -59,7 +59,7 @@ void copyToClipboard(const std::string &text) {
 
   // OSC 52 format: \033]52;c;<base64-text>\007
   // c = clipboard (also supports p=primary, s=secondary)
-  std::cout << "\033]52;c;" << encoded << "\007" << std::flush;
+  output << "\033]52;c;" << encoded << "\007" << std::flush;
 }
 
 } // namespace Clipboard

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "image_renderer.h"
+#include "terminal_io.h"
 #include "include/internal/cef_types_wrappers.h"
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -11,7 +13,8 @@
 
 class KittyRenderer : public ImageRenderer {
 public:
-  KittyRenderer(int width, int height, int cell_width, int cell_height);
+  KittyRenderer(int width, int height, int cell_width, int cell_height,
+                std::shared_ptr<TerminalIO> terminal = std::make_shared<TerminalIO>());
   ~KittyRenderer();
 
   void render(const void *buffer, int width, int height, bool hasAlpha,
@@ -43,11 +46,9 @@ public:
   const std::vector<unsigned char>& getPrevBuffer() const { return prev_buffer_; }
 
   // Static method to get renderer instance for cropping
-  static void setGlobalInstance(KittyRenderer* instance);
-  static KittyRenderer* getGlobalInstance();
 
   // Static helper to draw dialog background overlay (doesn't need renderer instance)
-  static void drawDialogOverlay(int start_row, int num_rows, uint32_t rgba_color);
+  void drawDialogOverlay(int start_row, int num_rows, uint32_t rgba_color);
 
   static std::mutex &getTerminalMutex();
 
@@ -61,6 +62,7 @@ public:
   static void setPartialUpdatesEnabled(bool enabled);
 
 private:
+  std::shared_ptr<TerminalIO> terminal_;
   void renderMonolithic(const unsigned char *buffer, int width, int height);
   bool renderPartial(const unsigned char *buffer, int width, int height,
                      const std::vector<CefRect> &dirtyRects);
@@ -91,7 +93,7 @@ private:
     std::chrono::steady_clock::time_point created;
   };
   std::deque<PendingShm> pending_shm_;
-  uint32_t shm_counter_ = 0;
+  inline static std::atomic<uint32_t> shm_counter_{0};
   
   int width_;
   int height_;

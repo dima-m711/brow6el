@@ -9,8 +9,6 @@
 #include <iostream>
 #include <unistd.h>
 
-// External function to request shutdown
-extern void requestShutdown();
 
 // Map common keys to their codes
 #define VKEY_BACK 0x08
@@ -54,8 +52,8 @@ static int MacNativeKeyCode(int windows_key_code) {
 
 InputHandler::InputHandler(CefRefPtr<CefBrowser> browser, int term_width,
                            int term_height, int cell_width, int cell_height,
-                           int pixel_width, int pixel_height)
-    : browser_(browser), term_width_(term_width), term_height_(term_height),
+                           int pixel_width, int pixel_height, std::shared_ptr<TerminalIO> terminal)
+    : terminal_(std::move(terminal)), browser_(browser), term_width_(term_width), term_height_(term_height),
       cell_width_(cell_width), cell_height_(cell_height),
       pixel_width_(pixel_width), pixel_height_(pixel_height), running_(false),
       browser_client_(nullptr) {}
@@ -155,29 +153,29 @@ void InputHandler::stop() {
 
 void InputHandler::enableMouseTracking() {
   // Save current terminal settings
-  tcgetattr(STDIN_FILENO, &old_tio_);
+  tcgetattr(terminal_->input(), &old_tio_);
 
   // Set terminal to raw mode to capture mouse events and keyboard
   struct termios new_tio = old_tio_;
   new_tio.c_lflag &= ~(ICANON | ECHO); // Disable canonical mode and echo
   new_tio.c_cc[VMIN] = 0;              // Non-blocking read
   new_tio.c_cc[VTIME] = 0;
-  tcsetattr(STDIN_FILENO, TCSANOW, &new_tio);
+  tcsetattr(terminal_->input(), TCSANOW, &new_tio);
 
   // Enable SGR mouse tracking
-  printf("\033[?1003h"); // Enable mouse motion tracking
-  printf("\033[?1006h"); // Enable SGR extended mouse mode
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[?1003h"); // Enable mouse motion tracking
+  std::fprintf(terminal_->file(), "\033[?1006h"); // Enable SGR extended mouse mode
+  std::fflush(terminal_->file());
 }
 
 void InputHandler::disableMouseTracking() {
   // Disable mouse tracking
-  printf("\033[?1003l");
-  printf("\033[?1006l");
-  fflush(stdout);
+  std::fprintf(terminal_->file(), "\033[?1003l");
+  std::fprintf(terminal_->file(), "\033[?1006l");
+  std::fflush(terminal_->file());
 
   // Restore terminal settings
-  tcsetattr(STDIN_FILENO, TCSANOW, &old_tio_);
+  tcsetattr(terminal_->input(), TCSANOW, &old_tio_);
 }
 
 int InputHandler::readUTF8Char(unsigned char first_byte,
@@ -208,7 +206,7 @@ int InputHandler::readUTF8Char(unsigned char first_byte,
   // Read continuation bytes
   for (int i = 0; i < bytes_needed; i++) {
     unsigned char continuation_byte;
-    ssize_t n = read(STDIN_FILENO, &continuation_byte, 1);
+    ssize_t n = read(terminal_->input(), &continuation_byte, 1);
 
     if (n <= 0) {
       // Failed to read continuation byte
@@ -369,7 +367,7 @@ void InputHandler::readLoop() {
     }
 
     char c;
-    ssize_t n = read(STDIN_FILENO, &c, 1);
+    ssize_t n = read(terminal_->input(), &c, 1);
 
     if (n > 0) {
       read_count++;
@@ -387,9 +385,9 @@ void InputHandler::readLoop() {
 
         fd_set readfds;
         FD_ZERO(&readfds);
-        FD_SET(STDIN_FILENO, &readfds);
+        FD_SET(terminal_->input(), &readfds);
 
-        int ready = select(STDIN_FILENO + 1, &readfds, NULL, NULL, &tv);
+        int ready = select(terminal_->input() + 1, &readfds, NULL, NULL, &tv);
 
         // If no data follows within 1ms, treat as standalone ESC
         if (ready <= 0) {
@@ -1566,7 +1564,7 @@ void InputHandler::readLoop() {
                 }
               } else if (c == 'x' || c == 'X') {
                 // Exit/quit (was Ctrl+X)
-                requestShutdown();
+                close_requested_ = true;
               }
               // Other keys in standard mode are ignored
             }

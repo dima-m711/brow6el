@@ -46,7 +46,8 @@ public:
   };
 
   BrowserClient(int width, int height, int cell_width, int cell_height,
-                bool supports_sixel, bool supports_kitty);
+                bool supports_sixel, bool supports_kitty,
+                std::shared_ptr<TerminalIO> terminal = std::make_shared<TerminalIO>());
 
   CefRefPtr<CefRenderHandler> GetRenderHandler() override;
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override;
@@ -302,6 +303,7 @@ public:
   }
 
 private:
+  std::shared_ptr<TerminalIO> terminal_;
   int width_;
   int height_;
   int cell_width_;
