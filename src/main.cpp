@@ -8,6 +8,7 @@
 #include "include/cef_request_context.h"
 #include "include/cef_values.h"
 #include "input_handler.h"
+#include "page_session.h"
 #include "kitty_renderer.h"
 #include "platform_paths.h"
 #include "profile_config.h"
@@ -52,12 +53,7 @@ void cleanupAndExit() {
   std::cout << "Browser closed." << std::endl;
 }
 
-void signalHandler(int signum) {
-  cleanupAndExit();
-  // Re-raise signal to get default behavior
-  signal(signum, SIG_DFL);
-  raise(signum);
-}
+void signalHandler(int) { g_running = false; }
 
 void crashHandler(int signum) {
   cleanupAndExit();
@@ -469,180 +465,47 @@ int main(int argc, char *argv[]) {
     pref_manager->SetPreference("dns_over_https.mode", mode_value, error);
   }
 
-  // Use cell dimensions from config if set, otherwise use auto-detected
-  int cell_width = profile_config.getCellWidth() > 0
-                       ? profile_config.getCellWidth()
-                       : termInfo.cell_width;
-  int cell_height = profile_config.getCellHeight() > 0
-                        ? profile_config.getCellHeight()
-                        : termInfo.cell_height;
-
-  CefRefPtr<BrowserClient> client(new BrowserClient(
-      termInfo.width, termInfo.height, cell_width, cell_height,
-      termInfo.supports_sixel, termInfo.supports_kitty, terminal));
-
-  // Configure tiled rendering from config
-  client->SetTiledRenderingEnabled(profile_config.isTiledRenderingEnabled());
-  
-  // Configure internal console log visibility
-  client->SetShowInternalConsoleLogs(profile_config.showInternalConsoleLogs());
-
-  CefWindowInfo window_info;
-  window_info.SetAsWindowless(0);
-
-  CefBrowserSettings browser_settings;
-  browser_settings.windowless_frame_rate = 30;
-
-  // Create request context with proper cache path
   CefRequestContextSettings context_settings;
   CefString(&context_settings.cache_path).FromASCII(cache_path.c_str());
+  context_settings.persist_session_cookies = profile_config.getMode() != ProfileMode::Temporary;
   CefRefPtr<CefRequestContext> request_context =
       CefRequestContext::CreateContext(context_settings, nullptr);
 
-  CefBrowserHost::CreateBrowser(window_info, client.get(), url,
-                                browser_settings, nullptr, request_context);
-
-  // Give browser time to initialize
-  for (int i = 0; i < 10 && !client->GetBrowser(); i++) {
-    CefDoMessageLoopWork();
-    usleep(100000); // 100ms
-  }
-
-  if (!client->GetBrowser()) {
-    std::cerr << "Error: Browser failed to initialize" << std::endl;
-    CefShutdown();
-    return 1;
-  }
-
-  // Start input handler (mouse and keyboard)
-  InputHandler input_handler(
-      client->GetBrowser(), termInfo.width / termInfo.cell_width,
-      termInfo.height / termInfo.cell_height, termInfo.cell_width,
-      termInfo.cell_height, termInfo.width, termInfo.height, terminal);
-  input_handler.setBrowserClient(client.get()); // Link for select navigation
-  client->setInputHandler(&input_handler);
-  input_handler.setTiledRenderingEnabled(
-      profile_config.isTiledRenderingEnabled()); // Set from config
-  client->SetInputMode(
-      input_handler.getModeName()); // Set initial mode in status bar
-
-  // Set global pointer for signal handlers
-  g_input_handler = &input_handler;
-
-  // Set focus so the browser shows cursor/caret in input fields
-  client->GetBrowser()->GetHost()->SetFocus(true);
-
-  input_handler.start();
-
-  // Time-based cookie flushing for persistent mode
-  auto last_cookie_flush = std::chrono::steady_clock::now();
-  const int COOKIE_FLUSH_INTERVAL_SECONDS = 30;
-
-  while (g_running && !client->IsClosing() && !input_handler.wantsClose()) {
-    // Handle terminal resize
-    if (g_needs_resize) {
-      g_needs_resize = false;
-
-      // Re-detect terminal size
-      TerminalInfo newInfo = TerminalDetector::detect(*terminal);
-
-      if ((newInfo.supports_sixel || newInfo.supports_kitty) && newInfo.width > 0 && newInfo.height > 0) {
-        // Update browser client dimensions (will recalculate auto zoom if enabled)
-        client->Resize(newInfo.width, newInfo.height, newInfo.cell_width, newInfo.cell_height);
-
-        // Update input handler dimensions
-        input_handler.updateDimensions(newInfo.width / newInfo.cell_width,
-                                       newInfo.height / newInfo.cell_height,
-                                       newInfo.cell_width, newInfo.cell_height,
-                                       newInfo.width, newInfo.height);
-
-        // Notify CEF and force repaint
-        client->GetBrowser()->GetHost()->WasResized();
-        client->GetBrowser()->GetHost()->Invalidate(PET_VIEW);
+  int status = 0;
+  {
+    PageSession page(terminal, termInfo, url, request_context);
+    auto last_flush = std::chrono::steady_clock::now();
+    while (!page.closed()) {
+      if (!g_running) page.close();
+      if (g_needs_resize) {
+        g_needs_resize = false;
+        page.resizeFromTerminal();
       }
-    }
-
-    // Periodic cookie flush for persistent mode (every 30 seconds)
-    if (profile_config.getMode() != ProfileMode::Temporary) {
-      auto now = std::chrono::steady_clock::now();
-      auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
-                         now - last_cookie_flush)
-                         .count();
-      if (elapsed >= COOKIE_FLUSH_INTERVAL_SECONDS) {
-        last_cookie_flush = now;
-        CefCookieManager::GetGlobalManager(nullptr)->FlushStore(nullptr);
+      page.tick();
+      g_input_handler = page.input();
+      if (std::chrono::steady_clock::now() - last_flush > std::chrono::seconds(30)) {
+        request_context->GetCookieManager(nullptr)->FlushStore(nullptr);
+        last_flush = std::chrono::steady_clock::now();
       }
+      CefDoMessageLoopWork();
+      usleep(16666);
     }
-
-    CefDoMessageLoopWork();
-    usleep(16666); // ~60 FPS (was 33333 for 30 FPS)
+    g_input_handler = nullptr;
+    status = page.failed() ? 1 : 0;
   }
 
-  // Stop input handler before closing
-  input_handler.stop();
-
-  // Clear global pointer
-  g_input_handler = nullptr;
-
-  // Restore stderr before cleanup
+  request_context->GetCookieManager(nullptr)->FlushStore(nullptr);
+  for (int i = 0; i < 20; ++i) {
+    CefDoMessageLoopWork();
+    usleep(10000);
+  }
+  request_context = nullptr;
+  app = nullptr;
+  CefShutdown();
   if (stderr_backup != -1) {
     dup2(stderr_backup, STDERR_FILENO);
     close(stderr_backup);
   }
-
-  // Prevent any further status bar updates
-  if (client && client->GetStatusBar()) {
-    client->GetStatusBar()->setShutdownMode();
-  }
-
-  // Reset terminal title to empty (let terminal use default)
-  std::cout << "\033]0;\007" << std::flush;
-
-  if (client->GetBrowser()) {
-    client->GetBrowser()->GetHost()->CloseBrowser(true);
-  }
-
-  // Wait for browser to close
-  int close_wait = 0;
-  while (!client->IsClosing() && close_wait < 100) {
-    CefDoMessageLoopWork();
-    usleep(10000);
-    close_wait++;
-  }
-
-  // Do a few more message loop iterations to ensure cleanup
-  for (int i = 0; i < 10; i++) {
-    CefDoMessageLoopWork();
-    usleep(10000);
-  }
-
-  // Release all CefRefPtr objects before shutdown
-  request_context = nullptr;
-  client = nullptr;
-  app = nullptr;
-
-  // NOW clear the screen after all CEF processing is done
-  std::cout << "\033[0m"; // Reset all attributes (colors, etc)
-  std::cout << "\033[2J"; // Clear entire screen
-  std::cout << "\033[H";  // Move cursor to home
-  std::cout << std::flush;
-
-  // Flush cookies before shutdown (important for persistent mode)
-  if (profile_config.getMode() != ProfileMode::Temporary) {
-    CefCookieManager::GetGlobalManager(nullptr)->FlushStore(nullptr);
-    std::cout << "Flushing cookies..." << std::endl;
-    // Give cookies time to flush
-    for (int i = 0; i < 20; i++) {
-      CefDoMessageLoopWork();
-      usleep(10000);
-    }
-  }
-
-  // Shutdown CEF properly
-  CefShutdown();
-
-  // Profile cleanup is handled by cleanupAndExit()
   cleanupAndExit();
-
-  return 0;
+  return status;
 }

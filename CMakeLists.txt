@@ -96,6 +96,7 @@ include_directories(
 # Source files
 set(SOURCES
     src/main.cpp
+    src/page_session.cpp
     src/browser_client.cpp
     src/image_renderer.cpp
     src/sixel_renderer.cpp
